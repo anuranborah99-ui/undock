@@ -22,7 +22,7 @@ Which screens are on, position, resolution, aspect ratio handling, refresh rate,
 - If Undock crashes, a small helper puts the safe lid setting back. Quitting does the same.
 
 ## Status
-New. The logic is tested on a simulated laptop. Restoring icons, wallpaper and resolution, and hibernating, still need checking on real hardware. Test the lid yourself before you rely on it in a bag.
+Every build changes and restores icons, wallpaper, taskbar, resolution, scaling and the lid setting on a real Windows machine. That machine has one screen and no lid, so switching between a laptop and a monitor, and hibernating with the lid shut, are only tested in simulation. Test the lid yourself before you rely on it in a bag.
 
 ## Build
 `dotnet publish src -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out`
