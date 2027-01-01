@@ -20,6 +20,7 @@ static class Program
     {
         if (args is ["--guard", var id]) return Guard(int.Parse(id));
         if (args is ["--check", ..]) return Check(args.Length > 1 ? args[1] : null);
+        if (args is ["--selftest", var report]) return SelfTest(report);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Crash: " + e.ExceptionObject);
 
         using var exit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Undock.Exit");
@@ -106,6 +107,52 @@ static class Program
         Say("power plans", () => p.ReadOriginals());
         File.WriteAllLines(file ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "undock-check.txt"), lines);
         return 0;
+    }
+
+    /// <summary>For the build machine: changes each thing Undock restores, then checks that it comes back.</summary>
+    static int SelfTest(string file)
+    {
+        var lines = new List<string>(); int bad = 0;
+        void Test(string what, Func<bool> f)
+        {
+            bool ok = false;
+            try { ok = f(); } catch (Exception e) { lines.Add(e.ToString()); }
+            lines.Add($"{(ok ? "PASS" : "FAIL")}  {what}"); if (!ok) bad++;
+            Thread.Sleep(1500);
+        }
+        var screens = new WinDisplays(lines.Add); var desk = new WinDesktop(lines.Add); var power = new WinPower(lines.Add);
+        var modes = screens.Capture(); var before = desk.Capture()!; var plans = power.ReadOriginals();
+        bool Icons(DesktopState want) => desk.Capture()!.Icons.ToHashSet().SetEquals(want.Icons);
+
+        var moved = before with { Icons = before.Icons.Select((x, i) => x with { X = x.X + 76 * 4, Y = x.Y }).ToList(), Flags = 0 };
+        Test("icons move", () => { desk.Apply(moved, false); return Icons(moved); });
+        Test("icons come back", () => { desk.Apply(before, false); return Icons(before); });
+        Test("icon size changes", () => { desk.Apply(before with { IconSize = 96 }, false); return desk.Capture()!.IconSize == 96; });
+        Test("icon size and places come back", () => { desk.Apply(before, false); return desk.Capture()!.IconSize == before.IconSize && Icons(before); });
+
+        var picture = Directory.GetFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Web", "Wallpaper"), "*.jpg", SearchOption.AllDirectories)
+            .First(p => !before.Wallpapers.ContainsValue(p) && !p.EndsWith("img0.jpg"));
+        var other = before with { Wallpapers = before.Wallpapers.ToDictionary(x => x.Key, _ => picture) };
+        bool Picture(DesktopState want) => desk.Capture()!.Wallpapers.All(x => string.Equals(x.Value, want.Wallpapers[x.Key], StringComparison.OrdinalIgnoreCase));
+        Test("wallpaper changes", () => { desk.Apply(other, true); return Picture(other); });
+        Test("wallpaper comes back", () => { desk.Apply(before, true); return Picture(before); });
+        Test("taskbar hides", () => { desk.Apply(before with { TaskbarAutoHide = true }, false); return desk.Capture()!.TaskbarAutoHide == true; });
+        Test("taskbar comes back", () => { desk.Apply(before, false); return desk.Capture()!.TaskbarAutoHide == false; });
+
+        var small = modes.Select(m => m with { Width = 800, Height = 600, Signal = null }).ToList();
+        Test("resolution changes", () => { var e = screens.ApplyModes(small); if (e is not null) lines.Add(e); return screens.Capture()[0].Width == 800; });
+        Test("resolution comes back", () => { var e = screens.ApplyModes(modes); if (e is not null) lines.Add(e); return Layouts.SameModes(modes, screens.Capture()); });
+        Test("icons come back after a resolution change", () => { Thread.Sleep(3000); desk.Apply(before, false); return Icons(before); });
+        var large = modes.Select(m => m with { Dpi = 125 }).ToList();
+        Test("scaling changes", () => { screens.ApplyLook(large); return screens.Capture()[0].Dpi == 125; });
+        Test("scaling comes back", () => { screens.ApplyLook(modes); return screens.Capture()[0].Dpi == modes[0].Dpi; });
+
+        bool Lid(uint ac, uint dc) => power.ReadOriginals().Values.All(v => v[0] == ac && v[1] == dc);
+        Test("lid stays on with a monitor", () => power.SetLid(LidAction.Nothing, LidAction.Nothing) && Lid(0, 0));
+        Test("lid hibernates without one", () => power.SetLid(LidAction.Hibernate, LidAction.Hibernate) && Lid(2, 2));
+        Test("original power settings come back", () => { power.SetHibernateAfterSleep(15); power.Restore(plans); return JsonSerializer.Serialize(power.ReadOriginals()) == JsonSerializer.Serialize(plans); });
+        File.WriteAllLines(file, lines);
+        return bad;
     }
 
     /// <summary>Adds removal to the normal controller: power settings go back before the app closes.</summary>
