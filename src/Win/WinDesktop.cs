@@ -133,15 +133,16 @@ sealed unsafe class WinDesktop : IDesktop
     /// <summary>Puts every icon that is out of place back in one go, so swapped icons do not push each other aside. Returns how many were out of place.</summary>
     static int Move(IFolderView2 v, List<IconSpot> saved)
     {
-        var want = saved.GroupBy(i => i.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        // A queue, because Undock 1.0 and 1.1 saved two icons with one name as two entries with the same key.
+        var want = saved.DistinctBy(i => (i.X, i.Y)).GroupBy(i => i.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => new Queue<IconSpot>(g), StringComparer.OrdinalIgnoreCase);
         var pidls = new List<IntPtr>(); var points = new List<Pt>(); var strangers = new List<(IntPtr pidl, Pt at)>(); var taken = new HashSet<(int, int)>();
         try
         {
             Each(v, (pidl, name) =>
             {
                 var p = v.GetItemPosition(pidl);
-                // Undock 1.0 and 1.1 saved only the file name, without its folder.
-                if (!want.TryGetValue(name, out var w) && !want.TryGetValue(name[(name.LastIndexOf('\\') + 1)..], out w)) { strangers.Add((Native.ILClone(pidl), p)); return; }
+                // Those versions also left the folder out of the name.
+                if (!(want.TryGetValue(name, out var q) && q.TryDequeue(out var w)) && !(want.TryGetValue(name[(name.LastIndexOf('\\') + 1)..], out q) && q.TryDequeue(out w))) { strangers.Add((Native.ILClone(pidl), p)); return; }
                 taken.Add((w.X, w.Y));
                 if (p.X != w.X || p.Y != w.Y) { pidls.Add(Native.ILClone(pidl)); points.Add(new Pt { X = w.X, Y = w.Y }); }
             });

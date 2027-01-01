@@ -135,7 +135,7 @@ static class Program
             var some = before with { Icons = before.Icons.Skip(1).Select((x, i) => before.Icons[i] with { Key = x.Key }).ToList() };
             desk.Apply(some, false); var now = desk.Capture()!.Icons; return some.Icons.All(now.Contains) && now.Select(x => (x.X, x.Y)).Distinct().Count() == now.Count;
         });
-        Test("setups saved by 1.1 still work", () => { desk.Apply(before with { Icons = before.Icons.Select(x => x with { Key = x.Key[(x.Key.LastIndexOf('\\') + 1)..] }).ToList() }, false); return desk.Capture()!.Icons.Count(before.Icons.Contains) >= before.Icons.Count - 2; });
+        Test("setups saved by 1.1 still work", () => { List<IconSpot> Short(DesktopState d) => d.Icons.Select(x => x with { Key = x.Key[(x.Key.LastIndexOf('\\') + 1)..] }).ToList(); desk.Apply(before with { Icons = Short(before) }, false); return Short(desk.Capture()!).ToHashSet().SetEquals(Short(before)); });
         Test("icons are back", () => { desk.Apply(before, false); return Icons(before); });
         Test("icon size changes", () => { desk.Apply(before with { IconSize = 96 }, false); return desk.Capture()!.IconSize == 96; });
         Test("icon size and places come back", () => { desk.Apply(before, false); return desk.Capture()!.IconSize == before.IconSize && Icons(before); });

@@ -65,10 +65,10 @@ public sealed class MainWindow : Window
         var log = Quiet("Open the log folder", c.OpenLog);
         var remove = Quiet("Remove Undock", () => ConfirmRemove());
         var left = new StackPanel { Spacing = 16, Children = { Panel(new StackPanel { Spacing = 12, Children = { Head("Your setups"), setups } }), general } };
-        var right = new StackPanel { Spacing = 16, Children = { lidPanel, powerPanel, new StackPanel { Orientation = Orientation.Horizontal, Children = { log, remove } } } };
+        var right = new StackPanel { Spacing = 16, Children = { lidPanel } };
         var columns = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 16, Children = { left, right } };
         Grid.SetColumn(right, 1);
-        Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = new StackPanel { Margin = new(28, 24), Spacing = 24, Children = { hero, columns } } };
+        Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = new StackPanel { Margin = new(28, 24), Spacing = 24, Children = { hero, new StackPanel { Spacing = 16, Children = { columns, powerPanel, new StackPanel { Orientation = Orientation.Horizontal, Children = { log, remove } } } } } } };
 
         c.Changed += Update; Closed += (_, _) => c.Changed -= Update;
         Update();
@@ -128,7 +128,7 @@ public sealed class MainWindow : Window
     void Power(ViewState v)
     {
         power.Children.Clear();
-        Grid Line(Control a, Control b, Control x) { var g = new Grid { ColumnDefinitions = new("*,104,104"), ColumnSpacing = 8, Children = { a, b, x } }; Grid.SetColumn(b, 1); Grid.SetColumn(x, 2); return g; }
+        Grid Line(Control a, Control b, Control x) { var g = new Grid { ColumnDefinitions = new("*,150,150"), ColumnSpacing = 12, Children = { a, b, x } }; Grid.SetColumn(b, 1); Grid.SetColumn(x, 2); return g; }
         power.Children.Add(Line(new Panel(), Dim("On battery"), Dim("Plugged in")));
         foreach (var p in v.Status.Power)
         {
