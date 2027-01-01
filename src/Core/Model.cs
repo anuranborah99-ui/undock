@@ -62,7 +62,11 @@ public static class Layouts
     }
 }
 
-public sealed record IconSpot(string Key, int X, int Y);
+public sealed record IconSpot(string Key, int X, int Y)
+{
+    /// <summary>The same place, give or take the rounding that display scaling causes.</summary>
+    public bool Near(IconSpot o) => Math.Abs(X - o.X) <= 2 && Math.Abs(Y - o.Y) <= 2;
+}
 
 public sealed record DesktopState
 {
@@ -129,6 +133,8 @@ public sealed class Settings
     public bool RestoreWallpaper { get; set; } = true;
     public bool Notify { get; set; } = true;
     public bool StartWithWindows { get; set; } = true;
+    /// <summary>Also open the window then. Otherwise Undock starts by the clock.</summary>
+    public bool OpenAtStart { get; set; }
     /// <summary>The person's own Windows lid and sleep values, kept so they can be put back.</summary>
     public Dictionary<string, uint[]>? OriginalPower { get; set; }
     public List<Setup> Setups { get; set; } = new();

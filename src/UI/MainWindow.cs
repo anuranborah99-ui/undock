@@ -56,7 +56,8 @@ public sealed class MainWindow : Window
             Dim("These are Windows' own settings. Change them here and Windows follows. Change them in Windows and they update here. Only the lid is always set by Undock."), power, Quiet("Open Windows power settings", c.OpenWindowsPower) } });
 
         var general = Panel(new StackPanel { Spacing = 6, Children = { Head("General"),
-            Row("Start with Windows", "Undock has to be running to do its job.", s => s.StartWithWindows, (s, v) => s.StartWithWindows = v),
+            Row("Start with Windows", "Undock has to be running to do its job. It starts quietly by the clock.", s => s.StartWithWindows, (s, v) => s.StartWithWindows = v),
+            Row("Open this window then too", null, s => s.OpenAtStart, (s, v) => s.OpenAtStart = v),
             Row("Remember icons and widgets as I move them", "Works with Rainmeter. New ones join the setup you are using.", s => s.TrackIcons, (s, v) => s.TrackIcons = v),
             Row("Restore the wallpaper", null, s => s.RestoreWallpaper, (s, v) => s.RestoreWallpaper = v),
             Row("Show a note when a setup comes back", null, s => s.Notify, (s, v) => s.Notify = v),

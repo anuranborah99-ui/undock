@@ -104,6 +104,20 @@ public class EngineTests
         r.SetOption(PowerOption.SleepAfter, false, 0); r.Wait(6); Assert.Equal(0u, r.E.Status.Power.Single(p => p.Option == PowerOption.SleepAfter).PluggedIn);
     }
 
+    [Fact] public void A_switch_is_done_in_two_seconds()
+    {
+        var r = WithClock(); r.Wait(20); r.Unplug(); r.Open = Clock(900); r.E.Poke(); int ticks = 0;
+        for (; ticks < 100 && !(r.Modes.SequenceEqual(new[] { Rig.LapMode }) && r.Open.SequenceEqual(Clock(2300)) && r.Desk.Icons.SequenceEqual(Rig.Icons(10, 20).Icons)); ticks++) { r.Now = r.Now.AddSeconds(0.1); r.E.Tick(r.Now); Assert.True(r.E.Busy || ticks < 2); }
+        Assert.InRange(ticks, 5, 20);
+    }
+
+    [Fact] public void Short_names_from_1_1_are_replaced_by_full_ones()
+    {
+        var r = new Rig().Wait(30); r.Saved.Setups[0].Desktop = Rig.Icons(10, 20) with { Icons = new() { new("a.lnk", 5, 5), new("b.lnk", 5, 95) } };
+        r.Desk = r.Desk with { Icons = new() { new(@"C:\Desk\a.lnk", 5, 5), new(@"C:\Desk\b.lnk", 5, 95) } }; r.Wait(20);
+        Assert.Equal(r.Desk.Icons.ToHashSet(), r.Saved.Setups[0].Desktop!.Icons.ToHashSet());
+    }
+
     [Fact] public void A_flicker_does_not_restore_anything()
     { var r = TwoSetups(); int n = r.Applied; var p = r.Plugged; r.Plugged = new(); r.Wait(2); r.Plugged = p; r.Wait(30); Assert.Equal(n, r.Applied); }
 

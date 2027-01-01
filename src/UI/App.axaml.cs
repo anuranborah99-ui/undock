@@ -12,7 +12,7 @@ namespace Undock.UI;
 public sealed class App : Application
 {
     internal static IController? Controller;
-    internal static bool StartHidden;
+    internal static bool StartHidden, SayHello;
     internal static Action? Quit;
     MainWindow? window;
     Toast? toast;
@@ -27,6 +27,11 @@ public sealed class App : Application
             Tray(c);
             c.Notified += (t, m) => { toast?.Close(); toast = new Toast(t, m); toast.Show(); };
             if (!StartHidden) Open();
+            else if (SayHello)
+            {
+                void Hello() { if (c.State is not { } s || s.Status.Key == "") return; c.Changed -= Hello; if (s.Settings.Notify && toast is null) { toast = new Toast("Undock is running", Words.Title(s) + ". Click the icon by the clock to open it."); toast.Show(); } }
+                c.Changed += Hello;
+            }
         }
         base.OnFrameworkInitializationCompleted();
     }

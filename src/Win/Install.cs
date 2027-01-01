@@ -13,6 +13,30 @@ static class Install
     static string Shortcut => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Undock.lnk");
     public static bool Installed => string.Equals(Environment.ProcessPath, Target, StringComparison.OrdinalIgnoreCase);
 
+    static Version VersionOf(string file)
+    {
+        try { var v = FileVersionInfo.GetVersionInfo(file); return new(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart); } catch (Exception) { return new(0, 0, 0); }
+    }
+
+    /// <summary>When the installed Undock is this version or newer, opens that one. An old download must never replace it.</summary>
+    public static bool OpenInstalled(string[] args)
+    {
+        if (Installed || Environment.ProcessPath is not { } me || !File.Exists(Target) || VersionOf(Target) < VersionOf(me)) return false;
+        try { Process.Start(new ProcessStartInfo(Target, string.Join(' ', args)) { UseShellExecute = false }); return true; }
+        catch (Win32Exception) { return false; }
+    }
+
+    /// <summary>Versions before 1.4 do replace a newer one when opened, so an old Undock.exe left on the desktop is brought up to date.</summary>
+    public static void RefreshDesktopCopy()
+    {
+        var old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Undock.exe");
+        if (!Installed || !File.Exists(old) || VersionOf(old) >= VersionOf(Target)) return;
+        for (int i = 0; i < 20; i++)
+            try { File.Copy(Target, old, true); Log.Write("Updated the old Undock.exe on the desktop"); return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(500); }
+        Log.Write("Could not update the old Undock.exe on the desktop");
+    }
+
     /// <summary>Copies this exe into place and starts that copy. False means carry on from here.</summary>
     public static bool CopyAndStart()
     {

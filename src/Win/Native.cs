@@ -28,6 +28,7 @@ unsafe struct TargetName { public InfoHeader H; public uint Flags, Tech; public 
 [StructLayout(LayoutKind.Sequential)] struct AppBar { public int Size; public IntPtr Hwnd; public uint Callback, Edge; public int L, T, R, B; public IntPtr LParam; }
 [StructLayout(LayoutKind.Sequential)] struct Privileges { public int Count; public Luid Id; public uint Attributes; }
 [StructLayout(LayoutKind.Sequential)] struct Box { public int L, T, R, B; }
+[StructLayout(LayoutKind.Sequential)] struct ScreenInfo { public int Size; public Box Screen, Work; public uint Flags; }
 [StructLayout(LayoutKind.Sequential)] struct CopyData { public IntPtr Kind; public int Size; public IntPtr Data; }
 delegate IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -73,6 +74,10 @@ static unsafe class Native
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string? title);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string? title);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder text, int max);
+    [DllImport("user32")] public static extern bool PhysicalToLogicalPointForPerMonitorDPI(IntPtr h, ref Pt p);
+    [DllImport("user32")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32")] public static extern bool GetMonitorInfoW(IntPtr m, ref ScreenInfo i);
+    [DllImport("shcore")] public static extern int GetDpiForMonitor(IntPtr m, int type, out uint x, out uint y);
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out Box r);
     [DllImport("user32", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hgt, uint flags);

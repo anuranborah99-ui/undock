@@ -47,7 +47,7 @@ sealed class Controller : IController
         var slim = new Settings
         {
             Paused = s.Paused, GuardLid = s.GuardLid, AloneAction = s.AloneAction, StayOnOnBattery = s.StayOnOnBattery, GraceSeconds = s.GraceSeconds,
-            TrackIcons = s.TrackIcons, RestoreWallpaper = s.RestoreWallpaper, Notify = s.Notify, StartWithWindows = s.StartWithWindows,
+            TrackIcons = s.TrackIcons, RestoreWallpaper = s.RestoreWallpaper, Notify = s.Notify, StartWithWindows = s.StartWithWindows, OpenAtStart = s.OpenAtStart,
             Setups = s.Setups.Select(x => new Setup { Key = x.Key, Name = x.Name, Screens = x.Screens, SavedAt = x.SavedAt }).ToList()
         };
         text = JsonSerializer.Serialize(new { status, slim }, JsonStore.Options);

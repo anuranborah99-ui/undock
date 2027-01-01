@@ -9,11 +9,11 @@ public sealed record Status(Phase Phase, string Key, string? SetupName, IReadOnl
 /// <summary>Decides what to restore and when. Everything runs on one thread and time is passed in.</summary>
 public sealed class Engine
 {
-    static readonly TimeSpan Settle = TimeSpan.FromSeconds(3), Learn = TimeSpan.FromSeconds(8), IconEvery = TimeSpan.FromSeconds(5);
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(0.8), Learn = TimeSpan.FromSeconds(6), IconEvery = TimeSpan.FromSeconds(5);
 
     readonly IDisplays displays; readonly IDesktop desktop; readonly IPower power; readonly IStore store; readonly Action<string> log;
     readonly LidGuard guard;
-    string? key; bool shut; DateTime keySince, lastPoll, lastIcons, lastWidgets;
+    string? key; bool shut; DateTime keySince, lastPoll, lastPower, lastIcons, lastWidgets;
     HashSet<string> seenWidgets = new();
     DesktopState? baseline, lastRead; bool disturbed, lateCheck;
     Phase phase = Phase.Starting;
@@ -40,6 +40,9 @@ public sealed class Engine
         Status = Build();
     }
 
+    /// <summary>True while a switch is under way, when ticks should come quickly.</summary>
+    public bool Busy => steps.Count > 0 || phase is Phase.Starting or Phase.Settling || lastPoll == default;
+
     LidView View(Setup s) => new(s, LidClosed == true, screens);
     bool External => connected.Any(m => !m.Internal);
     Setup? Find(string? k) => Settings.Setups.FirstOrDefault(s => s.Key == k);
@@ -54,7 +57,7 @@ public sealed class Engine
         // After sleep, check the setup again in case Windows woke up with something else.
         if (lastTick != default && now - lastTick > TimeSpan.FromSeconds(30)) { lastPoll = default; steps.Clear(); if (phase is not (Phase.Paused or Phase.Starting)) { phase = Phase.Settling; keySince = now; } }
         lastTick = now;
-        if (now - lastPoll >= TimeSpan.FromSeconds(phase == Phase.Ready && LidClosed != true ? 4 : 1)) Poll(now);
+        if (now - lastPoll >= TimeSpan.FromSeconds(phase == Phase.Settling ? 0.2 : phase == Phase.Ready && LidClosed != true ? 4 : 1)) Poll(now);
         // The guard always runs, even while profiles are paused or a restore is under way.
         guard.Tick(now, Settings, LidClosed, External);
 
@@ -93,7 +96,7 @@ public sealed class Engine
     void Poll(DateTime now)
     {
         lastPoll = now;
-        ReadPower();
+        if (now - lastPower >= TimeSpan.FromSeconds(4)) { lastPower = now; ReadPower(); }
         List<Monitor> seen;
         try { seen = displays.Connected(); blindSince = null; }
         catch (Exception e)
@@ -143,28 +146,38 @@ public sealed class Engine
     void Restore(DateTime now, Setup s)
     {
         phase = Phase.Restoring; problem = null; trusted = false; steps.Clear();
-        bool moved = false;
-        After(now, 0, () => moved |= Modes(s));
-        After(now, 2, () => { screens = displays.Capture(); displays.ApplyLook(View(s).Screens); });
-        // Windows moves icons itself a moment after the screens change, so ours go back last, and once more.
-        After(now, 4, () => { if (View(s).Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper); });
-        After(now, 7, () =>
-        {
-            screens = displays.Capture();
-            if (!Layouts.SameModes(View(s).Screens, screens)) moved |= Modes(s);
-            if (!Layouts.SameLook(View(s).Screens, screens)) displays.ApplyLook(View(s).Screens);
-            if (View(s).Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper);
-        });
-        After(now, 9, () =>
+        bool moved = false, told = false; var began = now;
+        void Desk() { if (View(s).Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper); }
+        bool Check()
         {
             screens = displays.Capture();
             bool ok = Layouts.SameModes(View(s).Screens, screens);
+            if (!ok) { moved |= Modes(s); screens = displays.Capture(); ok = Layouts.SameModes(View(s).Screens, screens); }
+            if (!Layouts.SameLook(View(s).Screens, screens)) displays.ApplyLook(View(s).Screens);
+            return ok;
+        }
+        void Tell()
+        {
+            if (told || !(moved || announce)) return;
+            told = true; announce = false; Say(s.Name, "Your setup is back.");
+        }
+        // As fast as Windows allows, then looked over again: Windows and Explorer shuffle things themselves for a few seconds.
+        After(now, 0, () => { moved |= Modes(s); screens = displays.Capture(); displays.ApplyLook(View(s).Screens); });
+        After(now, 0.5, () => { Desk(); log($"Switched to {s.Name}"); });
+        After(now, 1.5, () => { bool ok = Check(); Desk(); if (ok) { problem = null; Tell(); } });
+        After(now, 3, () => { Check(); Desk(); });
+        int tries = 0;
+        void Finish()
+        {
+            bool ok = Check();
+            if (!ok && ++tries < 3) { After(began, 4 + tries * 2, () => { Check(); Desk(); Finish(); }); return; }
             if (ok) problem = null; else problem ??= "Windows did not accept every display setting for this setup.";
-            Done(now.AddSeconds(9)); trusted = ok;
+            Done(began.AddSeconds(4 + tries * 2)); trusted = ok;
             log($"Restored {s.Name}, match={ok}");
-            if (moved || announce || !ok) Say(ok ? s.Name : "Check your display", ok ? "Your setup is back." : problem!);
+            if (ok) Tell(); else Say("Check your display", problem!);
             announce = false;
-        });
+        }
+        After(now, 4, Finish);
     }
 
     bool Modes(Setup s)
@@ -218,7 +231,10 @@ public sealed class Engine
     }
 
     static bool Same(DesktopState a, DesktopState b) => a.Icons.ToHashSet().SetEquals(b.Icons) && a.Widgets.ToHashSet().SetEquals(b.Widgets) && a.IconSize == b.IconSize && a.ViewMode == b.ViewMode && a.Flags == b.Flags;
-    static bool Misplaced(List<IconSpot> saved, List<IconSpot> now) => saved.Any(s => now.Any(n => n.Key == s.Key && n != s));
+    static bool Misplaced(List<IconSpot> saved, List<IconSpot> now) => saved.Any(s => now.Any(n => n.Key == s.Key && !n.Near(s)));
+
+    /// <summary>Undock 1.1 saved a file's name without its folder. Once the full name is known the short one goes.</summary>
+    static bool IsOldNameOf(string old, string full) => !old.Contains('\\') && full.EndsWith("\\" + old, StringComparison.OrdinalIgnoreCase);
 
     void Remember(Setup s, DesktopState before, DesktopState now)
     {
@@ -229,8 +245,8 @@ public sealed class Engine
         bool resized = before.IconSize != now.IconSize || before.ViewMode != now.ViewMode || before.Flags != now.Flags;
         List<IconSpot> Merge(List<IconSpot> saved, List<IconSpot> was, List<IconSpot> cur, bool all)
         {
-            var moved = cur.Where(c => all && !away.Contains(c.Key) || !was.Contains(c) || saved.All(x => x.Key != c.Key)).ToList();
-            return moved.Count == 0 ? saved : moved.Concat(saved.Where(x => moved.All(m => m.Key != x.Key))).ToList();
+            var moved = cur.Where(c => all && !away.Contains(c.Key) || !was.Any(w => w.Key == c.Key && w.Near(c)) || saved.All(x => x.Key != c.Key)).ToList();
+            return moved.Count == 0 ? saved : moved.Concat(saved.Where(x => moved.All(m => m.Key != x.Key && !IsOldNameOf(x.Key, m.Key)))).ToList();
         }
         var icons = Merge(old.Icons, before.Icons, now.Icons, resized);
         var widgets = Merge(old.Widgets, before.Widgets, now.Widgets.Where(w => seenWidgets.Contains(w.Key)).ToList(), false);

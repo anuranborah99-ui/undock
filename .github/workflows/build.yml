@@ -37,6 +37,8 @@ jobs:
           $exe = "$env:ProgramFiles\Rainmeter\Rainmeter.exe"
           if (-not (Get-Process Rainmeter -ErrorAction SilentlyContinue)) { Start-Process $exe }
           Start-Sleep 8
+          Invoke-WebRequest https://github.com/anuranborah99-ui/sill/releases/latest/download/Sill.exe -OutFile "$env:RUNNER_TEMP\Sill.exe"
+          Start-Process "$env:RUNNER_TEMP\Sill.exe"; Start-Sleep 3
           Get-Process Rainmeter | Select-Object Id, FileVersion
       - name: Change everything and put it back
         shell: pwsh
@@ -48,6 +50,22 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'The self test did not finish' }
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "$($p.ExitCode) checks failed" }
+      - name: Old copies must not replace the installed one
+        shell: pwsh
+        run: |
+          $desk = [Environment]::GetFolderPath('Desktop'); $app = "$env:LOCALAPPDATA\Programs\Undock\Undock.exe"
+          Invoke-WebRequest https://github.com/anuranborah99-ui/undock/releases/download/v1.1.0/Undock-win-x64.zip -OutFile old.zip
+          Expand-Archive old.zip old; Copy-Item old/Undock.exe "$desk\Undock.exe"
+          function Ver($f) { (Get-Item $f).VersionInfo.FileVersion }
+          Start-Process "$desk\Undock.exe"; Start-Sleep 12; "After opening the old one: $(Ver $app)"
+          Start-Process out/Undock.exe; Start-Sleep 20
+          "Installed: $(Ver $app), desktop: $(Ver "$desk\Undock.exe")"
+          Start-Process "$desk\Undock.exe"; Start-Sleep 5; Start-Process out/Undock.exe; Start-Sleep 5
+          $n = @(Get-CimInstance Win32_Process -Filter "Name='Undock.exe'" | Where-Object { $_.CommandLine -notmatch '--guard' }).Count
+          Get-Content "$env:LOCALAPPDATA\Undock\undock.log"
+          (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).Undock
+          if ((Ver $app) -ne (Ver out/Undock.exe) -or (Ver "$desk\Undock.exe") -ne (Ver out/Undock.exe) -or $n -ne 1) { throw "Wrong copy running, or $n running" }
+          Get-Process Undock | Stop-Process -Force
       - name: Package
         shell: pwsh
         run: |

@@ -23,6 +23,8 @@ static class Program
         if (args is ["--selftest", var report]) return SelfTest(report);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Crash: " + e.ExceptionObject);
 
+        if (Install.OpenInstalled(args)) return 0;
+
         using var exit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Undock.Exit");
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Undock.Show");
         var one = new Mutex(true, @"Local\Undock.One", out bool first);
@@ -46,7 +48,8 @@ static class Program
 
         using var stopped = new EventWaitHandle(false, EventResetMode.ManualReset, StopName(Environment.ProcessId));
         StartGuard();
-        App.Controller = controller.Inner; App.StartHidden = args.Contains("--tray");
+        App.Controller = controller.Inner; App.StartHidden = args.Contains("--tray") && !engine.Settings.OpenAtStart; App.SayHello = args.Contains("--tray");
+        Task.Run(Install.RefreshDesktopCopy);
         bool closing = false;
         void Quit()
         {
@@ -144,10 +147,20 @@ static class Program
         {
             var exe = rain.MainModule!.FileName; var skins = desk.Widgets(); lines.Add($"{skins.Count} Rainmeter widgets");
             var away = skins.Select((w, i) => new IconSpot(w.Key, 40 + i * 30, 300 + i * 20)).ToList();
-            bool Skins(List<IconSpot> want) { var now = desk.Widgets(); lines.Add(string.Join(" ", now.Select(w => $"{w.X},{w.Y}"))); return now.Count > 0 && now.ToHashSet().SetEquals(want); }
+            bool Skins(List<IconSpot> want) { var now = desk.Widgets(); lines.Add(string.Join(" ", now.Select(w => $"{w.X},{w.Y}"))); return now.Count > 0 && now.Count == want.Count && want.All(w => now.Any(n => n.Key == w.Key && n.Near(w))); }
             Test("widgets move", () => { desk.PlaceWidgets(away); return Skins(away); });
             Test("widgets stay there after Rainmeter restarts", () => { Widgets.Bang("!Quit"); rain.WaitForExit(10000); Process.Start(exe); Thread.Sleep(6000); return Skins(away); });
             Test("widgets come back", () => { desk.Apply(before, false); return Skins(skins); });
+            Test("widgets at 125% scaling stay put after Rainmeter restarts", () =>
+            {
+                screens.ApplyLook(modes.Select(m => m with { Dpi = 125 }).ToList()); Thread.Sleep(2500);
+                var spots = desk.Widgets().Select((w, i) => new IconSpot(w.Key, 50 + i * 35, 250 + i * 25)).ToList();
+                bool At() { var now = desk.Widgets(); lines.Add(string.Join(" ", now.Select(w => $"{w.X},{w.Y}"))); return now.Count == spots.Count && spots.All(s => now.Any(n => n.Key == s.Key && n.Near(s))); }
+                var clock = Stopwatch.StartNew(); desk.PlaceWidgets(spots); lines.Add($"took {clock.ElapsedMilliseconds} ms"); bool first = At();
+                var r = Process.GetProcessesByName("Rainmeter").First(p => !p.HasExited); Widgets.Bang("!Quit"); r.WaitForExit(10000); Process.Start(exe); Thread.Sleep(6000);
+                bool second = At(); lines.Add($"before restart {first}, after {second}");
+                screens.ApplyLook(modes); Thread.Sleep(2500); desk.Apply(before, false); return first && second;
+            });
             Test("widgets come back after a resolution change", () =>
             {
                 screens.ApplyModes(modes.Select(m => m with { Width = 800, Height = 600, Signal = null }).ToList()); Thread.Sleep(3000); desk.PlaceWidgets(away); Thread.Sleep(1000);
@@ -155,6 +168,19 @@ static class Program
             });
         }
         else lines.Add("Rainmeter is not running, widgets not tested");
+
+        if (Native.FindWindowW("SillWidget", null) is var sill && sill != 0)
+        {
+            bool Inside() { Native.GetWindowRect(sill, out var r); lines.Add($"Sill {r.L},{r.T} to {r.R},{r.B}"); return r.L >= 0 && r.T >= 0 && r.R <= modes[0].Width && r.B <= modes[0].Height; }
+            Test("Sill moves", () => { var s = new IconSpot("SillWidget0", 100, 90); desk.PlaceWidgets(new[] { s }); return desk.Widgets().Contains(s); });
+            Test("Sill stays on the screen when scaling grows", () =>
+            {
+                desk.PlaceWidgets(new[] { new IconSpot("SillWidget0", 5000, 30) }); bool a = Inside();
+                screens.ApplyLook(modes.Select(m => m with { Dpi = 125 }).ToList()); Thread.Sleep(2500); Inside(); desk.PlaceWidgets(Array.Empty<IconSpot>()); bool b = Inside();
+                screens.ApplyLook(modes); Thread.Sleep(2500); return a && b;
+            });
+        }
+        else lines.Add("Sill is not running, not tested");
 
         var picture = Directory.GetFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Web", "Wallpaper"), "*.jpg", SearchOption.AllDirectories)
             .First(p => !before.Wallpapers.ContainsValue(p) && !p.EndsWith("img0.jpg"));

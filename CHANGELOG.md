@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+- Opening an old Undock.exe no longer replaces a newer one. An old copy on the desktop is brought up to date.
+- Switching takes about 2 seconds instead of 13.
+- Rainmeter widgets land in the right place at any display scaling, and stay there after Rainmeter restarts.
+- Sill, and widgets without a saved place, are pulled back when they hang over the edge of the screen.
+- A note says Undock is running when Windows starts. It can open its window then too.
+
 ## 1.3.0
 - One setup per monitor. Opening or closing the lid no longer makes a second one.
 - Two setups saved by an older version for the same monitor are merged, and the one you saved last wins.

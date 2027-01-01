@@ -46,20 +46,24 @@ sealed class EngineHost
         while (Native.GetMessageW(out var m, 0, 0, 0) > 0) Native.DispatchMessageW(m);
     }
 
+    uint pace;
+    /// <summary>Once a second when idle, ten times a second during a switch.</summary>
+    void Pace() { uint ms = engine.Busy ? 100u : 1000u; if (ms != pace) { pace = ms; Native.SetTimer(hwnd, 1, ms, 0); } }
+
     IntPtr Handle(IntPtr h, uint msg, IntPtr w, IntPtr l)
     {
         try
         {
             switch (msg)
             {
-                case 0x113: engine.Tick(DateTime.UtcNow); return 0;
-                case Run: while (jobs.TryDequeue(out var j)) j(); return 0;
-                case 0x7E: engine.Poke(); break; // WM_DISPLAYCHANGE
+                case 0x113: engine.Tick(DateTime.UtcNow); Pace(); return 0;
+                case Run: while (jobs.TryDequeue(out var j)) j(); Pace(); return 0;
+                case 0x7E or 0x219: engine.Poke(); Pace(); break; // WM_DISPLAYCHANGE, WM_DEVICECHANGE
                 case 0x16 when w != 0: engine.LeaveSafe(); return 0; // WM_ENDSESSION
                 case 0x218: // WM_POWERBROADCAST
-                    if (w == 0x8013 && Marshal.PtrToStructure<Guid>(l) == LidSwitch) engine.SetLid(Marshal.ReadInt32(l, 20) == 0);
+                    if (w == 0x8013 && Marshal.PtrToStructure<Guid>(l) == LidSwitch) { engine.SetLid(Marshal.ReadInt32(l, 20) == 0); Pace(); }
                     else if (w == 4) Log.Write("Going to sleep");
-                    else if (w == 0x12) { Log.Write("Woke up"); engine.Poke(); }
+                    else if (w == 0x12) { Log.Write("Woke up"); engine.Poke(); Pace(); }
                     return 1;
             }
         }
