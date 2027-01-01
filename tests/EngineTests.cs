@@ -37,6 +37,73 @@ public class EngineTests
     [Fact] public void Moved_icons_are_remembered()
     { var r = new Rig().Wait(20); r.Desk = Rig.Icons(300, 300); r.Wait(61); Assert.Equal(Rig.Icons(300, 300).Icons, r.Saved.Setups[0].Desktop!.Icons); }
 
+    static List<IconSpot> Clock(int x) => new() { new("clock", x, 40) };
+
+    /// <summary>A clock saved at 2300 on the laptop and 3200 on the ultrawide.</summary>
+    static Rig WithClock()
+    {
+        var r = new Rig { Open = Clock(2300) }; r.Wait(20); r.Plug(); r.Open = Clock(5); r.Wait(20);
+        r.Modes = new() { Rig.UwMode, Rig.LapMode with { X = 3440 } }; r.Open = Clock(3200); Assert.True(r.E.SaveCurrent()); return r;
+    }
+
+    [Fact] public void Widgets_follow_the_setup()
+    {
+        var r = WithClock();
+        r.Unplug(); r.Open = Clock(900); r.Wait(25); Assert.Equal(Clock(2300), r.Open);
+        r.Plug(); r.Wait(25); Assert.Equal(Clock(3200), r.Open);
+    }
+
+    [Fact] public void Widgets_that_open_late_are_placed_not_learned()
+    {
+        var r = WithClock(); r.Open = new(); r.Unplug(); r.Wait(200); r.Open = Clock(77); r.Wait(6); Assert.Equal(Clock(2300), r.Open);
+        r.Wait(130); Assert.Equal(Clock(2300), r.Saved.Setups[0].Desktop!.Widgets);
+    }
+
+    [Fact] public void Widgets_opening_just_before_learning_are_not_learned()
+    {
+        var r = WithClock(); r.Open = new(); r.Unplug(); r.Wait(30);
+        for (int i = 0; i < 70; i++) { r.Open = new(); r.Wait(6); r.Open = Clock(77); r.Wait(1); Assert.Equal(Clock(2300), r.Saved.Setups[0].Desktop!.Widgets); }
+    }
+
+    [Fact] public void Widgets_I_drag_are_remembered_and_closed_ones_kept()
+    {
+        var r = WithClock(); r.Wait(10); r.Open = Clock(3000); r.Wait(70); Assert.Equal(Clock(3000), r.Saved.Setups[1].Desktop!.Widgets);
+        r.Open = new(); r.Wait(130); Assert.Equal(Clock(3000), r.Saved.Setups[1].Desktop!.Widgets);
+    }
+
+    [Theory, InlineData(@"C:\U\Documents\Rainmeter\Skins\illustro\Clock\Clock.ini", null, @"illustro\Clock"), InlineData(@"D:\My\illustro\Clock.ini", @"D:\My\", "illustro"), InlineData(@"D:\x.ini", null, null)]
+    public void Skin_names(string file, string? folder, string? config) => Assert.Equal(config, Undock.Win.Widgets.Config(file, folder));
+
+    [Fact] public void An_icon_that_did_not_land_is_not_learned_and_is_tried_again()
+    {
+        var r = TwoSetups(); r.Wait(30);
+        r.Mishap = d => d with { Icons = d.Icons.Select((i, n) => n == 0 ? i with { X = 888 } : i).ToList() };
+        r.Unplug(); r.Wait(120); Assert.Equal(Rig.Icons(10, 20).Icons, r.Saved.Setups[0].Desktop!.Icons);
+        r.Mishap = d => d; r.Plug(); r.Wait(25); r.Unplug(); r.Wait(25); Assert.Equal(Rig.Icons(10, 20).Icons, r.Desk.Icons);
+    }
+
+    [Fact] public void Moving_icons_in_one_setup_does_not_touch_the_other()
+    {
+        var r = TwoSetups(); r.Unplug(); r.Wait(25);
+        r.Desk = r.Desk with { Icons = new() { new("bin", 10, 20), new("game", 400, 400), new("new", 10, 110) } }; r.Wait(15);
+        r.Plug(); r.Wait(25);
+        Assert.Equal(Rig.Icons(700, 50).Icons, r.Desk.Icons);
+        r.Unplug(); r.Wait(25); Assert.Contains(new IconSpot("game", 400, 400), r.Desk.Icons); Assert.Contains(new IconSpot("new", 10, 110), r.Desk.Icons); Assert.Contains(new IconSpot("bin", 10, 20), r.Desk.Icons);
+    }
+
+    [Fact] public void Icons_come_back_after_a_game_changes_resolution()
+    {
+        var r = new Rig().Wait(40); r.Modes = new() { Rig.LapMode with { Width = 1280, Height = 720 } }; r.Desk = Rig.Icons(1, 1); r.Wait(60);
+        r.Modes = new() { Rig.LapMode }; r.Wait(12); Assert.Equal(Rig.Icons(10, 20).Icons, r.Desk.Icons);
+    }
+
+    [Fact] public void Power_options_follow_windows_both_ways()
+    {
+        var r = new Rig().Wait(20); Assert.Equal(900u, r.Opt[PowerOption.HibernateAfter].Battery); // the safety net, set once
+        r.E.SetPower(PowerOption.HibernateAfter, true, 3600); r.Wait(200); Assert.Equal(3600u, r.Opt[PowerOption.HibernateAfter].Battery);
+        r.SetOption(PowerOption.SleepAfter, false, 0); r.Wait(6); Assert.Equal(0u, r.E.Status.Power.Single(p => p.Option == PowerOption.SleepAfter).PluggedIn);
+    }
+
     [Fact] public void A_flicker_does_not_restore_anything()
     { var r = TwoSetups(); int n = r.Applied; var p = r.Plugged; r.Plugged = new(); r.Wait(2); r.Plugged = p; r.Wait(30); Assert.Equal(n, r.Applied); }
 

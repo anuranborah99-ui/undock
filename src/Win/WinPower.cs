@@ -60,11 +60,32 @@ sealed unsafe class WinPower : IPower
         return active is not null && (!wrote || Activate()) && ok;
     }
 
-    public void SetHibernateAfterSleep(int minutes)
+    static (Guid sub, Guid setting) Ids(PowerOption o) => o switch
     {
-        bool wrote = false;
-        foreach (var p in Plans()) Write(p, Sleep, HibernateAfter, null, (uint)minutes * 60, ref wrote);
-        if (wrote) { Activate(); log($"On battery, sleep turns into hibernate after {minutes} min"); }
+        PowerOption.ScreenOff => (new("7516b95f-f776-4464-8c53-06167f40cc99"), new("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e")),
+        PowerOption.SleepAfter => (Sleep, new("29f6c1db-86da-48c5-9fdb-f2b67b1f44da")),
+        PowerOption.HibernateAfter => (Sleep, HibernateAfter),
+        _ => (Buttons, new("7648efa3-dd9c-4e3e-b566-50f929386280"))
+    };
+
+    public IReadOnlyList<PowerValue> ReadOptions()
+    {
+        var list = new List<PowerValue>();
+        if (Active() is not { } plan) return list;
+        foreach (var o in Enum.GetValues<PowerOption>())
+        {
+            var (sub, id) = Ids(o);
+            if (Native.PowerReadACValueIndex(0, plan, sub, id, out var ac) == 0 && Native.PowerReadDCValueIndex(0, plan, sub, id, out var dc) == 0) list.Add(new(o, ac, dc));
+        }
+        return list;
+    }
+
+    /// <summary>Every plan gets the value, so switching plans or performance modes does not bring an old one back.</summary>
+    public bool SetOption(PowerOption option, bool battery, uint value)
+    {
+        bool wrote = false, ok = true; var (sub, id) = Ids(option); var active = Active();
+        foreach (var p in Plans()) { bool one = Write(p, sub, id, battery ? null : value, battery ? value : null, ref wrote); if (p == active) ok = one; }
+        return (!wrote || Activate()) && ok;
     }
 
     public Dictionary<string, uint[]> ReadOriginals()

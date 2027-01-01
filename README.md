@@ -13,7 +13,7 @@ Keeps a separate, fixed setup for your laptop on its own and for each monitor yo
 4. Connect the monitor, arrange that, and press **Save this setup** again. Do it once more with the lid closed if you use it that way.
 
 ## What a setup holds
-Which screens are on, position, resolution, aspect ratio handling, refresh rate, rotation, scaling, HDR, desktop icon positions and size, wallpaper, and taskbar hiding.
+Which screens are on, position, resolution, aspect ratio handling, refresh rate, rotation, scaling, HDR, desktop icon positions and size, Rainmeter widget positions, wallpaper, and taskbar hiding.
 
 ## Lid
 - Monitor connected: closing the lid does nothing, plugged in or on battery.
@@ -22,7 +22,7 @@ Which screens are on, position, resolution, aspect ratio handling, refresh rate,
 - If Undock crashes, a small helper puts the safe lid setting back. Quitting does the same.
 
 ## Status
-Every build changes and restores icons, wallpaper, taskbar, resolution, scaling and the lid setting on a real Windows machine. That machine has one screen and no lid, so switching between a laptop and a monitor, and hibernating with the lid shut, are only tested in simulation. Test the lid yourself before you rely on it in a bag.
+Every build changes and restores icons, Rainmeter widgets, wallpaper, taskbar, resolution, scaling and the lid setting on a real Windows machine. That machine has one screen and no lid, so switching between a laptop and a monitor, and hibernating with the lid shut, are only tested in simulation. Test the lid yourself before you rely on it in a bag.
 
 ## Build
 `dotnet publish src -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out`

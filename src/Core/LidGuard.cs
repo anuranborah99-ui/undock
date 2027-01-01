@@ -14,7 +14,7 @@ public sealed class LidGuard
     int tries;
     (LidAction, LidAction)? written;
     DateTime writtenAt;
-    int? sleepMinutes;
+    public event Action? SettingsChanged;
 
     public LidGuard(IPower power, Action<string> log) { this.power = power; this.log = log; }
 
@@ -37,7 +37,7 @@ public sealed class LidGuard
         return p.OnBattery ? w.battery : w.plugged;
     }
 
-    public void Forget() { written = null; sleepMinutes = null; unsafeSince = null; SecondsLeft = null; }
+    public void Forget() { written = null; unsafeSince = null; SecondsLeft = null; }
 
     public void Tick(DateTime now, Settings s, bool? lidClosed, bool external)
     {
@@ -54,8 +54,12 @@ public sealed class LidGuard
             if (written != want) log($"Lid action set to {want.plugged} plugged in, {want.battery} on battery, ok={ok}");
             LidWriteFailed = !ok; written = want; writtenAt = now;
         }
-        int mins = s.HibernateAfterSleep && power.CanHibernate ? 15 : 0;
-        if (mins > 0 && sleepMinutes != mins) { power.SetHibernateAfterSleep(mins); sleepMinutes = mins; }
+        if (!s.SafetyTimerSet && power.CanHibernate)
+        {
+            // Never or hours is how a sleeping laptop cooks in a bag. A shorter time the person chose is kept.
+            if (power.ReadOptions().FirstOrDefault(o => o.Option == PowerOption.HibernateAfter) is { } h && h.Battery is 0 or > 900) power.SetOption(PowerOption.HibernateAfter, true, 900);
+            s.SafetyTimerSet = true; SettingsChanged?.Invoke();
+        }
 
         bool risky = lidClosed == true && IfClosedNow(s, power, external) != LidAction.Nothing;
         if (!risky) { unsafeSince = null; tries = 0; nextTry = default; SecondsLeft = null; return; }

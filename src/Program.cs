@@ -118,7 +118,7 @@ static class Program
             bool ok = false;
             try { ok = f(); } catch (Exception e) { lines.Add(e.ToString()); }
             lines.Add($"{(ok ? "PASS" : "FAIL")}  {what}"); if (!ok) bad++;
-            Thread.Sleep(1500);
+            Thread.Sleep(500);
         }
         var screens = new WinDisplays(lines.Add); var desk = new WinDesktop(lines.Add); var power = new WinPower(lines.Add);
         var modes = screens.Capture(); var before = desk.Capture()!; var plans = power.ReadOriginals();
@@ -127,8 +127,34 @@ static class Program
         var moved = before with { Icons = before.Icons.Select((x, i) => x with { X = x.X + 76 * 4, Y = x.Y }).ToList(), Flags = 0 };
         Test("icons move", () => { desk.Apply(moved, false); return Icons(moved); });
         Test("icons come back", () => { desk.Apply(before, false); return Icons(before); });
+        var turned = before with { Icons = before.Icons.Select((x, i) => x with { X = before.Icons[(i + 1) % before.Icons.Count].X, Y = before.Icons[(i + 1) % before.Icons.Count].Y }).ToList() };
+        Test("icons swap places", () => { desk.Apply(turned, false); return Icons(turned); });
+        Test("swapped icons come back", () => { desk.Apply(before, false); return Icons(before); });
+        Test("icons land where an unknown icon sits", () =>
+        {
+            var some = before with { Icons = before.Icons.Skip(1).Select((x, i) => before.Icons[i] with { Key = x.Key }).ToList() };
+            desk.Apply(some, false); var now = desk.Capture()!.Icons; return some.Icons.All(now.Contains) && now.Select(x => (x.X, x.Y)).Distinct().Count() == now.Count;
+        });
+        Test("setups saved by 1.1 still work", () => { desk.Apply(before with { Icons = before.Icons.Select(x => x with { Key = x.Key[(x.Key.LastIndexOf('\\') + 1)..] }).ToList() }, false); return desk.Capture()!.Icons.Count(before.Icons.Contains) >= before.Icons.Count - 2; });
+        Test("icons are back", () => { desk.Apply(before, false); return Icons(before); });
         Test("icon size changes", () => { desk.Apply(before with { IconSize = 96 }, false); return desk.Capture()!.IconSize == 96; });
         Test("icon size and places come back", () => { desk.Apply(before, false); return desk.Capture()!.IconSize == before.IconSize && Icons(before); });
+
+        if (Process.GetProcessesByName("Rainmeter").FirstOrDefault() is { } rain)
+        {
+            var exe = rain.MainModule!.FileName; var skins = desk.Widgets(); lines.Add($"{skins.Count} Rainmeter widgets");
+            var away = skins.Select((w, i) => new IconSpot(w.Key, 40 + i * 30, 300 + i * 20)).ToList();
+            bool Skins(List<IconSpot> want) { var now = desk.Widgets(); lines.Add(string.Join(" ", now.Select(w => $"{w.X},{w.Y}"))); return now.Count > 0 && now.ToHashSet().SetEquals(want); }
+            Test("widgets move", () => { desk.PlaceWidgets(away); return Skins(away); });
+            Test("widgets stay there after Rainmeter restarts", () => { Widgets.Bang("!Quit"); rain.WaitForExit(10000); Process.Start(exe); Thread.Sleep(6000); return Skins(away); });
+            Test("widgets come back", () => { desk.Apply(before, false); return Skins(skins); });
+            Test("widgets come back after a resolution change", () =>
+            {
+                screens.ApplyModes(modes.Select(m => m with { Width = 800, Height = 600, Signal = null }).ToList()); Thread.Sleep(3000); desk.PlaceWidgets(away); Thread.Sleep(1000);
+                screens.ApplyModes(modes); Thread.Sleep(3000); desk.Apply(before, false); return Skins(skins);
+            });
+        }
+        else lines.Add("Rainmeter is not running, widgets not tested");
 
         var picture = Directory.GetFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Web", "Wallpaper"), "*.jpg", SearchOption.AllDirectories)
             .First(p => !before.Wallpapers.ContainsValue(p) && !p.EndsWith("img0.jpg"));
@@ -150,7 +176,19 @@ static class Program
         bool Lid(uint ac, uint dc) => power.ReadOriginals().Values.All(v => v[0] == ac && v[1] == dc);
         Test("lid stays on with a monitor", () => power.SetLid(LidAction.Nothing, LidAction.Nothing) && Lid(0, 0));
         Test("lid hibernates without one", () => power.SetLid(LidAction.Hibernate, LidAction.Hibernate) && Lid(2, 2));
-        Test("original power settings come back", () => { power.SetHibernateAfterSleep(15); power.Restore(plans); return JsonSerializer.Serialize(power.ReadOriginals()) == JsonSerializer.Serialize(plans); });
+        Test("original power settings come back", () => { power.SetOption(PowerOption.HibernateAfter, true, 900); power.Restore(plans); return JsonSerializer.Serialize(power.ReadOriginals()) == JsonSerializer.Serialize(plans); });
+        // Asks Windows' own powercfg tool, so this does not only trust Undock's reading.
+        uint Ask(string sub, string setting, bool battery)
+        {
+            using var q = Process.Start(new ProcessStartInfo("powercfg.exe", $"/qh SCHEME_CURRENT {sub} {setting}") { RedirectStandardOutput = true, CreateNoWindow = true })!;
+            var hex = q.StandardOutput.ReadToEnd().Split('\n').Where(l => l.Contains("0x")).Select(l => Convert.ToUInt32(l[(l.IndexOf("0x") + 2)..].Trim(), 16)).ToArray();
+            return battery ? hex[^1] : hex[^2];
+        }
+        var options = power.ReadOptions(); lines.Add(string.Join("  ", options));
+        foreach (var (o, sub, setting, value) in new[] { (PowerOption.ScreenOff, "SUB_VIDEO", "VIDEOIDLE", 420u), (PowerOption.SleepAfter, "SUB_SLEEP", "STANDBYIDLE", 660u), (PowerOption.HibernateAfter, "SUB_SLEEP", "HIBERNATEIDLE", 1260u), (PowerOption.PowerButton, "SUB_BUTTONS", "PBUTTONACTION", 3u) })
+            foreach (bool battery in new[] { true, false })
+                Test($"Windows agrees: {o} {(battery ? "on battery" : "plugged in")}", () => power.SetOption(o, battery, value) && Ask(sub, setting, battery) == value
+                    && options.FirstOrDefault(x => x.Option == o) is { } was && power.SetOption(o, battery, battery ? was.Battery : was.PluggedIn) && Ask(sub, setting, battery) == (battery ? was.Battery : was.PluggedIn));
         File.WriteAllLines(file, lines);
         return bad;
     }

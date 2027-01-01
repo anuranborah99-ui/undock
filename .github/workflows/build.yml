@@ -30,9 +30,20 @@ jobs:
           $p = Start-Process out/Undock.exe -ArgumentList '--check', "$PWD\check.txt" -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'The check did not finish' }
           Get-Content check.txt
+      - name: Start Rainmeter for the widget checks
+        shell: pwsh
+        run: |
+          choco install rainmeter -y --no-progress | Select-Object -Last 4
+          $exe = "$env:ProgramFiles\Rainmeter\Rainmeter.exe"
+          if (-not (Get-Process Rainmeter -ErrorAction SilentlyContinue)) { Start-Process $exe }
+          Start-Sleep 8
+          Get-Process Rainmeter | Select-Object Id, FileVersion
       - name: Change everything and put it back
         shell: pwsh
         run: |
+          1..24 | ForEach-Object { Set-Content "$([Environment]::GetFolderPath('Desktop'))\note $_.txt" x }
+          Copy-Item "$env:PUBLIC\Desktop\*.lnk" ([Environment]::GetFolderPath('Desktop')) -ErrorAction SilentlyContinue # same names in both desktop folders
+          Start-Sleep 3
           $p = Start-Process out/Undock.exe -ArgumentList '--selftest', "$PWD\selftest.txt" -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'The self test did not finish' }
           Get-Content selftest.txt

@@ -13,7 +13,7 @@ class RigController : IController
     public ViewState? State { get; private set; }
     public event Action? Changed; public event Action<string, string>? Notified { add { } remove { } }
     public void Do(Action<Engine, DateTime> c) { c(r.E, r.Now); r.Wait(12); Refresh(); }
-    public void EnableHibernate() { } public void OpenLog() { } public void Uninstall() { }
+    public void EnableHibernate() { } public void OpenLog() { } public void OpenWindowsPower() { } public void Uninstall() { }
 }
 
 public class Shots
@@ -26,7 +26,7 @@ public class Shots
         {
             var r = new Rig().Wait(20); r.Plug(); r.Wait(20); r.Modes = new() { Rig.UwMode, Rig.LapMode with { X = 3440 } }; r.E.SaveCurrent(); r.Wait(2);
             var c = new RigController(r);
-            var w = new MainWindow(c); w.Show(); Save(w, dir, "monitor");
+            var w = new MainWindow(c); w.Height = 900; w.Show(); Save(w, dir, "monitor");
             r.Unplug(); r.Wait(30); r.Hib = false; r.Wait(1); c.Do((_, _) => { }); w.Width = 760; Save(w, dir, "laptop");
             var t = new Toast("Laptop on its own", "Your setup is back."); t.Show(); Save(t, dir, "toast"); t.Close();
             w.Close();

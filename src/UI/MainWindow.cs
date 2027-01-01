@@ -20,7 +20,9 @@ public sealed class MainWindow : Window
     readonly Border map = new() { Height = 150 };
     readonly Ellipse dot = new() { Width = 10, Height = 10, VerticalAlignment = VerticalAlignment.Center };
     readonly Button save = new() { Content = "Save this setup" }, restore = new() { Content = "Restore" };
-    readonly RadioButton hibernate = new() { Content = "Hibernate", GroupName = "alone" }, sleep = new() { Content = "Sleep", GroupName = "alone" };
+    readonly RadioButton hibernate = Choice("Hibernate", "Saves your open work to the disk and turns fully off. Starting takes a little longer. Uses almost no battery and stays cool in a bag."),
+        sleep = Choice("Sleep", "Ready again in a second or two, but stays partly on. Drains the battery slowly and can wake up in a bag and get hot.");
+    readonly StackPanel power = new() { Spacing = 10 }; string powerShown = "";
     readonly Border noHibernate;
     readonly List<Action<Settings>> sync = new();
     bool updating; string listed = "";
@@ -48,13 +50,14 @@ public sealed class MainWindow : Window
         var lidPanel = Panel(new StackPanel { Spacing = 6, Children = {
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { dot, lid } }, lidWhy, noHibernate, new Border { Height = 4 },
             Row("Protect the laptop when the lid is shut", "Keeps it on with a monitor and puts it away without one.", s => s.GuardLid, (s, v) => s.GuardLid = v),
-            new StackPanel { Margin = new(0, 6, 0, 2), Spacing = 2, Children = { new TextBlock { Text = "Without a monitor, closing the lid makes it" }, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, Children = { hibernate, sleep } } } },
-            Row("Stay on with a monitor on battery too", null, s => s.StayOnOnBattery, (s, v) => s.StayOnOnBattery = v),
-            Row("Turn sleep into hibernate after 15 minutes", "On battery, as a second safety net.", s => s.HibernateAfterSleep, (s, v) => s.HibernateAfterSleep = v) } });
+            new StackPanel { Margin = new(0, 6, 0, 2), Spacing = 2, Children = { new TextBlock { Text = "Without a monitor, closing the lid makes it" }, hibernate, sleep } },
+            Row("Stay on with a monitor on battery too", null, s => s.StayOnOnBattery, (s, v) => s.StayOnOnBattery = v) } });
+        var powerPanel = Panel(new StackPanel { Spacing = 12, Children = { Head("Power options"),
+            Dim("These are Windows' own settings. Change them here and Windows follows. Change them in Windows and they update here. Only the lid is always set by Undock."), power, Quiet("Open Windows power settings", c.OpenWindowsPower) } });
 
         var general = Panel(new StackPanel { Spacing = 6, Children = { Head("General"),
             Row("Start with Windows", "Undock has to be running to do its job.", s => s.StartWithWindows, (s, v) => s.StartWithWindows = v),
-            Row("Remember icons as I move them", "New icons join the setup you are using.", s => s.TrackIcons, (s, v) => s.TrackIcons = v),
+            Row("Remember icons and widgets as I move them", "Works with Rainmeter. New ones join the setup you are using.", s => s.TrackIcons, (s, v) => s.TrackIcons = v),
             Row("Restore the wallpaper", null, s => s.RestoreWallpaper, (s, v) => s.RestoreWallpaper = v),
             Row("Show a note when a setup comes back", null, s => s.Notify, (s, v) => s.Notify = v),
             Row("Pause setups", "Lid protection keeps working.", s => s.Paused, (s, v) => s.Paused = v) } });
@@ -62,7 +65,7 @@ public sealed class MainWindow : Window
         var log = Quiet("Open the log folder", c.OpenLog);
         var remove = Quiet("Remove Undock", () => ConfirmRemove());
         var left = new StackPanel { Spacing = 16, Children = { Panel(new StackPanel { Spacing = 12, Children = { Head("Your setups"), setups } }), general } };
-        var right = new StackPanel { Spacing = 16, Children = { lidPanel, new StackPanel { Orientation = Orientation.Horizontal, Children = { log, remove } } } };
+        var right = new StackPanel { Spacing = 16, Children = { lidPanel, powerPanel, new StackPanel { Orientation = Orientation.Horizontal, Children = { log, remove } } } };
         var columns = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 16, Children = { left, right } };
         Grid.SetColumn(right, 1);
         Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = new StackPanel { Margin = new(28, 24), Spacing = 24, Children = { hero, columns } } };
@@ -91,6 +94,8 @@ public sealed class MainWindow : Window
         hibernate.IsChecked = v.Settings.AloneAction == LidAction.Hibernate; sleep.IsChecked = v.Settings.AloneAction == LidAction.Sleep;
         hibernate.IsEnabled = sleep.IsEnabled = v.Settings.GuardLid;
         foreach (var f in sync) f(v.Settings);
+        var shown = string.Join("|", s.Power) + s.CanHibernate;
+        if (shown != powerShown) { powerShown = shown; Power(v); }
         // Rebuilt only when it differs, so a name being typed is not wiped.
         var sign = s.Key + string.Join("|", v.Settings.Setups.Select(x => x.Key + x.Name + x.SavedAt.Ticks));
         if (sign != listed) { listed = sign; List(v); }
@@ -118,6 +123,40 @@ public sealed class MainWindow : Window
             Grid.SetColumn(end, 2); row.Children.Add(end);
             setups.Children.Add(new Border { Padding = new(0, 8), Child = row });
         }
+    }
+
+    void Power(ViewState v)
+    {
+        power.Children.Clear();
+        Grid Line(Control a, Control b, Control x) { var g = new Grid { ColumnDefinitions = new("*,104,104"), ColumnSpacing = 8, Children = { a, b, x } }; Grid.SetColumn(b, 1); Grid.SetColumn(x, 2); return g; }
+        power.Children.Add(Line(new Panel(), Dim("On battery"), Dim("Plugged in")));
+        foreach (var p in v.Status.Power)
+        {
+            if (p.Option == PowerOption.HibernateAfter && !v.Status.CanHibernate) continue;
+            var (label, hint) = Words.Power(p.Option);
+            var h = Dim(hint); h.FontSize = 13;
+            power.Children.Add(Line(new StackPanel { Children = { new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, h } }, Pick(p, true, label), Pick(p, false, label)));
+        }
+
+        ComboBox Pick(PowerValue p, bool battery, string label)
+        {
+            uint now = battery ? p.Battery : p.PluggedIn;
+            var values = p.Option == PowerOption.PowerButton ? new List<uint> { 1, 2, 3, 4, 0 } : new List<uint> { 60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 7200, 10800, 18000, 0 };
+            if (p.Option == PowerOption.PowerButton && !v.Status.CanHibernate) values.Remove(2);
+            if (!values.Contains(now)) values.Insert(0, now);
+            var box = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, ItemsSource = values.Select(x => Words.Value(p.Option, x)).ToList(), SelectedIndex = values.IndexOf(now) };
+            Avalonia.Automation.AutomationProperties.SetName(box, label + (battery ? ", on battery" : ", plugged in"));
+            box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0 && values[box.SelectedIndex] != now) { now = values[box.SelectedIndex]; var set = now; c.Do((e, _) => e.SetPower(p.Option, battery, set)); } };
+            return box;
+        }
+    }
+
+    static RadioButton Choice(string name, string what)
+    {
+        var d = Dim(what); d.FontSize = 13;
+        var b = new RadioButton { GroupName = "alone", VerticalContentAlignment = VerticalAlignment.Top, Content = new StackPanel { Children = { new TextBlock { Text = name }, d } } };
+        Avalonia.Automation.AutomationProperties.SetName(b, name);
+        return b;
     }
 
     void ConfirmRemove()

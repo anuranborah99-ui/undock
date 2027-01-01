@@ -35,11 +35,17 @@ class Rig : IDisplays, IDesktop, IPower, IStore
     List<ScreenMode> IDisplays.Capture() => Modes.ToList();
     public string? ApplyModes(IReadOnlyList<ScreenMode> s) { Applied++; Modes = s.Select(x => x with { Dpi = Modes.FirstOrDefault(m => m.MonitorId == x.MonitorId)?.Dpi }).ToList(); Desk = Icons(555, 555); return null; }
     public void ApplyLook(IReadOnlyList<ScreenMode> s) => Modes = Modes.Select(m => m with { Dpi = s.First(x => x.MonitorId == m.MonitorId).Dpi }).ToList();
-    DesktopState? IDesktop.Capture() => Desk;
-    public void Apply(DesktopState s, bool w) => Desk = s;
+    public Func<DesktopState, DesktopState> Mishap = d => d;
+    DesktopState? IDesktop.Capture() => Desk with { Widgets = Open.ToList() };
+    public List<IconSpot> Open = new();
+    public List<IconSpot> Widgets() => Open.ToList();
+    public void PlaceWidgets(IReadOnlyList<IconSpot> s) => Open = Open.Select(o => s.FirstOrDefault(x => x.Key == o.Key) ?? o).ToList();
+    public void Apply(DesktopState s, bool w) { Desk = Mishap(s); PlaceWidgets(s.Widgets); }
     public bool CanHibernate => Hib; public bool OnBattery => Battery;
     public bool SetLid(LidAction a, LidAction b) { Lid = (a, b); return true; }
-    public void SetHibernateAfterSleep(int m) { }
+    public Dictionary<PowerOption, PowerValue> Opt = new() { [PowerOption.ScreenOff] = new(PowerOption.ScreenOff, 600, 300), [PowerOption.SleepAfter] = new(PowerOption.SleepAfter, 1800, 900), [PowerOption.HibernateAfter] = new(PowerOption.HibernateAfter, 0, 10800), [PowerOption.PowerButton] = new(PowerOption.PowerButton, 1, 1) };
+    public IReadOnlyList<PowerValue> ReadOptions() => Opt.Values.ToList();
+    public bool SetOption(PowerOption o, bool battery, uint v) { Opt[o] = battery ? Opt[o] with { Battery = v } : Opt[o] with { PluggedIn = v }; return true; }
     public Dictionary<string, uint[]> ReadOriginals() => new() { ["p"] = new uint[] { 0, 0 } };
     public void Restore(Dictionary<string, uint[]> o) { Restored = true; Lid = ((LidAction)o["p"][0], (LidAction)o["p"][1]); }
     public bool Suspend(LidAction h) { Suspends.Add(h); return !RefuseSuspend; }

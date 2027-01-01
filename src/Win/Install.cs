@@ -60,5 +60,7 @@ static class Install
         catch (Win32Exception e) { Log.Write("Hibernate not turned on: " + e.Message); }
     }
 
+    public static void OpenUrl(string u) { try { Process.Start(new ProcessStartInfo(u) { UseShellExecute = true }); } catch (Win32Exception e) { Log.Write(e.Message); } }
+
     public static void OpenFolder(string path) { Directory.CreateDirectory(path); Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
 }

@@ -15,6 +15,7 @@ public interface IController
     event Action<string, string>? Notified;
     void Do(Action<Engine, DateTime> command);
     void EnableHibernate();
+    void OpenWindowsPower();
     void OpenLog();
     void Uninstall();
 }
@@ -46,7 +47,7 @@ sealed class Controller : IController
         var slim = new Settings
         {
             Paused = s.Paused, GuardLid = s.GuardLid, AloneAction = s.AloneAction, StayOnOnBattery = s.StayOnOnBattery, GraceSeconds = s.GraceSeconds,
-            HibernateAfterSleep = s.HibernateAfterSleep, TrackIcons = s.TrackIcons, RestoreWallpaper = s.RestoreWallpaper, Notify = s.Notify, StartWithWindows = s.StartWithWindows,
+            TrackIcons = s.TrackIcons, RestoreWallpaper = s.RestoreWallpaper, Notify = s.Notify, StartWithWindows = s.StartWithWindows,
             Setups = s.Setups.Select(x => new Setup { Key = x.Key, Name = x.Name, Screens = x.Screens, SavedAt = x.SavedAt }).ToList()
         };
         text = JsonSerializer.Serialize(new { status, slim }, JsonStore.Options);
@@ -55,6 +56,7 @@ sealed class Controller : IController
 
     public void Do(Action<Engine, DateTime> command) => host.Post(e => command(e, DateTime.UtcNow));
     public void EnableHibernate() => Install.EnableHibernate();
+    public void OpenWindowsPower() => Install.OpenUrl("ms-settings:powersleep");
     public void OpenLog() => Install.OpenFolder(Log.Folder);
     public Action? OnUninstall { get; init; }
     public void Uninstall() => OnUninstall?.Invoke();

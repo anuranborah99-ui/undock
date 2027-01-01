@@ -27,7 +27,7 @@ interface IFolderView2
     IntPtr Item(int index); int ItemCount(uint flags);
     void Items(); void GetSelectionMarkedItem(); void GetFocusedItem();
     Pt GetItemPosition(IntPtr pidl);
-    void GetSpacing(); void GetDefaultSpacing(); void GetAutoArrange(); void SelectItem();
+    void GetSpacing(out Pt cell); void GetDefaultSpacing(); void GetAutoArrange(); void SelectItem();
     void SelectAndPositionItems(uint count, [In, MarshalAs(UnmanagedType.LPArray)] IntPtr[] pidls, [In, MarshalAs(UnmanagedType.LPArray)] Pt[] points, uint flags);
     void SetGroupBy(); void GetGroupBy(); void SetViewProperty(); void GetViewProperty(); void SetTileViewProperties(); void SetExtendedTileViewProperties(); void SetText();
     void SetCurrentFolderFlags(uint mask, uint flags); uint GetCurrentFolderFlags();
@@ -52,9 +52,13 @@ interface IDesktopWallpaper
 /// <summary>Icon positions, wallpaper and taskbar hiding, through the shell's own interfaces.</summary>
 sealed unsafe class WinDesktop : IDesktop
 {
-    const uint AutoArrange = 1, SnapToGrid = 4, PositionItem = 0x80, AllItems = 2, InFolderParsing = 0x8001;
+    const uint AutoArrange = 1, SnapToGrid = 4, PositionItem = 0x80, AllItems = 2, FullParsing = 0x8000;
     readonly Action<string> log;
-    public WinDesktop(Action<string> log) => this.log = log;
+    readonly Widgets widgets;
+    public WinDesktop(Action<string> log) { this.log = log; widgets = new(log); }
+
+    public List<IconSpot> Widgets() { try { return widgets.Read(); } catch (Exception e) { log("Could not read the widgets: " + e.Message); return new(); } }
+    public void PlaceWidgets(IReadOnlyList<IconSpot> spots) => Try("widgets", () => widgets.Place(spots));
 
     static IFolderView2 View()
     {
@@ -78,7 +82,7 @@ sealed unsafe class WinDesktop : IDesktop
             {
                 pidl = v.Item(i);
                 new Span<byte>(ret, 272).Clear();
-                folder.GetDisplayNameOf(pidl, InFolderParsing, ret);
+                folder.GetDisplayNameOf(pidl, FullParsing, ret);
                 if (Native.StrRetToBufW(ret, pidl, buf, 1024) == 0) use(pidl, new string(buf));
             }
             catch (COMException) { /* the icon went away while we were looking */ }
@@ -94,7 +98,7 @@ sealed unsafe class WinDesktop : IDesktop
             Each(v, (pidl, name) => { var p = v.GetItemPosition(pidl); icons.Add(new(name, p.X, p.Y)); });
             v.GetViewModeAndIconSize(out int mode, out int size);
             var (pictures, fit) = Wallpapers();
-            return new DesktopState { Icons = icons, ViewMode = mode, IconSize = size, Flags = v.GetCurrentFolderFlags() & (AutoArrange | SnapToGrid), Wallpapers = pictures, WallpaperFit = fit, TaskbarAutoHide = AutoHide() };
+            return new DesktopState { Icons = icons, Widgets = Widgets(), ViewMode = mode, IconSize = size, Flags = v.GetCurrentFolderFlags() & (AutoArrange | SnapToGrid), Wallpapers = pictures, WallpaperFit = fit, TaskbarAutoHide = AutoHide() };
         }
         catch (Exception e) { log("Could not read the desktop: " + e.Message); return null; }
     }
@@ -103,6 +107,7 @@ sealed unsafe class WinDesktop : IDesktop
     {
         Try("taskbar", () => { if (s.TaskbarAutoHide is { } hide && AutoHide() != hide) SetAutoHide(hide); });
         if (wallpaper) Try("wallpaper", () => SetWallpapers(s));
+        PlaceWidgets(s.Widgets);
         Try("icons", () =>
         {
             var v = View();
@@ -113,22 +118,52 @@ sealed unsafe class WinDesktop : IDesktop
             if (!arrange)
             {
                 v.SetCurrentFolderFlags(AutoArrange | SnapToGrid, 0);
-                var want = s.Icons.GroupBy(i => i.Key).ToDictionary(g => g.Key, g => g.First());
-                int moved = 0;
-                // Two passes: the first can be pushed aside by an icon still sitting in the target spot.
-                for (int pass = 0; pass < 2; pass++)
-                    Each(v, (pidl, name) =>
-                    {
-                        if (!want.TryGetValue(name, out var w)) return;
-                        var p = v.GetItemPosition(pidl);
-                        if (p.X == w.X && p.Y == w.Y) return;
-                        v.SelectAndPositionItems(1, new[] { pidl }, new[] { new Pt { X = w.X, Y = w.Y } }, PositionItem);
-                        moved++;
-                    });
-                if (moved > 0) log($"Moved {moved} desktop icons back");
+                int first = Move(v, s.Icons), left = first;
+                for (int i = 0; i < 4 && left > 0; i++) { Thread.Sleep(60); left = Move(v, s.Icons); }
+                v.SetCurrentFolderFlags(AutoArrange | SnapToGrid, s.Flags);
+                // Turning the grid back on can nudge icons, so look once more.
+                if (left == 0) left = Move(v, s.Icons);
+                if (left > 0) left = Move(v, s.Icons);
+                if (first > 0) log($"Moved {first} desktop icons back{(left > 0 ? $", {left} would not stay" : "")}");
             }
-            v.SetCurrentFolderFlags(AutoArrange | SnapToGrid, s.Flags);
+            else v.SetCurrentFolderFlags(AutoArrange | SnapToGrid, s.Flags);
         });
+    }
+
+    /// <summary>Puts every icon that is out of place back in one go, so swapped icons do not push each other aside. Returns how many were out of place.</summary>
+    static int Move(IFolderView2 v, List<IconSpot> saved)
+    {
+        var want = saved.GroupBy(i => i.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var pidls = new List<IntPtr>(); var points = new List<Pt>(); var strangers = new List<(IntPtr pidl, Pt at)>(); var taken = new HashSet<(int, int)>();
+        try
+        {
+            Each(v, (pidl, name) =>
+            {
+                var p = v.GetItemPosition(pidl);
+                // Undock 1.0 and 1.1 saved only the file name, without its folder.
+                if (!want.TryGetValue(name, out var w) && !want.TryGetValue(name[(name.LastIndexOf('\\') + 1)..], out w)) { strangers.Add((Native.ILClone(pidl), p)); return; }
+                taken.Add((w.X, w.Y));
+                if (p.X != w.X || p.Y != w.Y) { pidls.Add(Native.ILClone(pidl)); points.Add(new Pt { X = w.X, Y = w.Y }); }
+            });
+            // An icon this setup has never seen may be sitting on a saved place. Move it to the nearest free one.
+            v.GetSpacing(out var cell);
+            if (cell.X > 0 && cell.Y > 0 && taken.Count > 0)
+            {
+                int ox = taken.Min(t => t.Item1), oy = taken.Min(t => t.Item2), bottom = Math.Max(taken.Max(t => t.Item2), oy + cell.Y * 4);
+                bool Near((int x, int y) a, int x, int y) => Math.Abs(a.x - x) < cell.X / 2 && Math.Abs(a.y - y) < cell.Y / 2;
+                foreach (var s in strangers) if (!taken.Any(t => Near(t, s.at.X, s.at.Y))) taken.Add((s.at.X, s.at.Y));
+                    else
+                        for (int i = 0, rows = (bottom - oy) / cell.Y + 1; i < 4000; i++)
+                        {
+                            int x = ox + i / rows * cell.X, y = oy + i % rows * cell.Y;
+                            if (taken.Any(t => Near(t, x, y))) continue;
+                            taken.Add((x, y)); pidls.Add(Native.ILClone(s.pidl)); points.Add(new Pt { X = x, Y = y }); break;
+                        }
+            }
+            if (pidls.Count > 0) v.SelectAndPositionItems((uint)pidls.Count, pidls.ToArray(), points.ToArray(), PositionItem);
+            return pidls.Count;
+        }
+        finally { foreach (var p in pidls) Marshal.FreeCoTaskMem(p); foreach (var s in strangers) Marshal.FreeCoTaskMem(s.pidl); }
     }
 
     void Try(string what, Action a) { try { a(); } catch (Exception e) { log($"Could not restore {what}: {e.Message}"); } }

@@ -4,16 +4,18 @@ public enum Phase { Starting, Settling, Learning, Restoring, Ready, Paused }
 
 public sealed record Status(Phase Phase, string Key, string? SetupName, IReadOnlyList<Monitor> Connected,
     IReadOnlyList<ScreenMode> Screens, bool? LidClosed, bool External, LidAction IfClosed, bool CanHibernate,
-    bool LidWriteFailed, string? Problem, bool Changed);
+    bool LidWriteFailed, string? Problem, bool Changed, IReadOnlyList<PowerValue> Power);
 
 /// <summary>Decides what to restore and when. Everything runs on one thread and time is passed in.</summary>
 public sealed class Engine
 {
-    static readonly TimeSpan Settle = TimeSpan.FromSeconds(3), Learn = TimeSpan.FromSeconds(8), IconEvery = TimeSpan.FromSeconds(60);
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(3), Learn = TimeSpan.FromSeconds(8), IconEvery = TimeSpan.FromSeconds(5);
 
     readonly IDisplays displays; readonly IDesktop desktop; readonly IPower power; readonly IStore store; readonly Action<string> log;
     readonly LidGuard guard;
-    string? key; DateTime keySince, lastPoll, lastIcons;
+    string? key; DateTime keySince, lastPoll, lastIcons, lastWidgets;
+    HashSet<string> seenWidgets = new();
+    DesktopState? baseline, lastRead; bool disturbed, lateCheck;
     Phase phase = Phase.Starting;
     List<Monitor> connected = new();
     List<ScreenMode> screens = new();
@@ -32,6 +34,7 @@ public sealed class Engine
         this.displays = displays; this.desktop = desktop; this.power = power; this.store = store; this.log = log;
         Settings = store.Load();
         guard = new LidGuard(power, log);
+        guard.SettingsChanged += () => store.Save(Settings);
         if (Settings.GuardLid && Settings.OriginalPower is null) { Settings.OriginalPower = power.ReadOriginals(); store.Save(Settings); }
         Status = Build();
     }
@@ -58,12 +61,37 @@ public sealed class Engine
         else if (phase == Phase.Settling && now - keySince >= Settle) Arrive(now);
         else if (steps.Count > 0 && now >= steps.Peek().at) Run(steps.Dequeue().run);
         else if (phase == Phase.Ready && steps.Count == 0 && now - lastIcons >= IconEvery) { lastIcons = now; try { TrackIcons(); } catch (Exception e) { log("Icons not read: " + e.Message); } }
+
+        if (phase == Phase.Ready && steps.Count == 0 && now - lastWidgets >= TimeSpan.FromSeconds(5)) { lastWidgets = now; PlaceNewWidgets(); }
         Publish();
+    }
+
+    /// <summary>
+    /// A widget program that starts after Undock opens its widgets where they last were, perhaps on another screen.
+    /// Each widget that has just appeared goes to its saved place instead of being learned where it landed.
+    /// </summary>
+    void PlaceNewWidgets()
+    {
+        var now = desktop.Widgets().Select(w => w.Key).ToHashSet();
+        var saved = Find(key)?.Desktop?.Widgets.Where(w => now.Contains(w.Key) && !seenWidgets.Contains(w.Key)).ToList();
+        if (trusted && saved is { Count: > 0 }) desktop.PlaceWidgets(saved);
+        seenWidgets = now;
+    }
+
+    IReadOnlyList<PowerValue> options = Array.Empty<PowerValue>();
+    void ReadPower() { try { options = power.ReadOptions(); } catch (Exception e) { log("Could not read the power options: " + e.Message); } }
+
+    /// <summary>Changes one of Windows' own power options and reads it back, so the window always shows what Windows has.</summary>
+    public void SetPower(PowerOption option, bool battery, uint value)
+    {
+        log($"{option} on {(battery ? "battery" : "mains")} set to {value}, ok={power.SetOption(option, battery, value)}");
+        ReadPower(); Publish();
     }
 
     void Poll(DateTime now)
     {
         lastPoll = now;
+        ReadPower();
         List<Monitor> seen;
         try { seen = displays.Connected(); blindSince = null; }
         catch (Exception e)
@@ -156,7 +184,7 @@ public sealed class Engine
         return true;
     }
 
-    void Done(DateTime now) { phase = Phase.Ready; lastIcons = now; changed = false; if (problem is null) trusted = true; }
+    void Done(DateTime now) { phase = Phase.Ready; lastIcons = now; lastWidgets = default; changed = false; baseline = lastRead = null; disturbed = false; lateCheck = true; if (problem is null) trusted = true; }
 
     bool Fill(Setup s)
     {
@@ -168,14 +196,47 @@ public sealed class Engine
         return true;
     }
 
+    /// <summary>
+    /// Learns what the person moves, and only that. Each read is compared with the one before it, so an icon that did not
+    /// land where it should keeps its saved place instead of its wrong one being learned.
+    /// </summary>
     void TrackIcons()
     {
-        if (!Settings.TrackIcons || !trusted || Find(key) is not { } s) return;
-        // Only while the screens are as saved: a game at another resolution shoves icons around.
-        if (!Layouts.SameModes(s.Screens, displays.Capture()) || desktop.Capture() is not { } d) return;
+        if (!trusted || Find(key) is not { } s) return;
+        bool asSaved = Layouts.SameModes(s.Screens, displays.Capture());
+        var d = asSaved ? desktop.Capture() : null;
+        // A game at another resolution, or Explorer restarting, shoves icons around. Put them back when it is over.
+        if (d is null) { if (baseline is not null) disturbed = true; baseline = lastRead = null; return; }
         if (SetupKey.For(displays.Connected(), LidClosed == true) != s.Key) return;
-        if (s.Desktop is { } old && old.Icons.ToHashSet().SetEquals(d.Icons)) return;
-        s.Desktop = (s.Desktop ?? d) with { Icons = d.Icons, IconSize = d.IconSize, ViewMode = d.ViewMode, Flags = d.Flags };
+        if (s.Desktop is { } saved && (disturbed || lateCheck))
+        {
+            bool off = Misplaced(saved.Icons, d.Icons) || Misplaced(saved.Widgets, d.Widgets);
+            disturbed = lateCheck = false;
+            if (off) { log("Something moved by itself, putting it back"); desktop.Apply(saved, Settings.RestoreWallpaper); return; }
+        }
+        if (baseline is null) { baseline = lastRead = d; Remember(s, d, d); return; }
+        bool still = Same(lastRead!, d); lastRead = d;
+        if (!still || !Settings.TrackIcons) return; // still being dragged
+        Remember(s, baseline, d); baseline = d;
+    }
+
+    static bool Same(DesktopState a, DesktopState b) => a.Icons.ToHashSet().SetEquals(b.Icons) && a.Widgets.ToHashSet().SetEquals(b.Widgets) && a.IconSize == b.IconSize && a.ViewMode == b.ViewMode && a.Flags == b.Flags;
+    static bool Misplaced(List<IconSpot> saved, List<IconSpot> now) => saved.Any(s => now.Any(n => n.Key == s.Key && n != s));
+
+    void Remember(Setup s, DesktopState before, DesktopState now)
+    {
+        if (s.Desktop is not { } old || !Settings.TrackIcons) return;
+        // Another icon size moves every icon, so then all of them count.
+        bool resized = before.IconSize != now.IconSize || before.ViewMode != now.ViewMode || before.Flags != now.Flags;
+        List<IconSpot> Merge(List<IconSpot> saved, List<IconSpot> was, List<IconSpot> cur, bool all)
+        {
+            var moved = cur.Where(c => all || !was.Contains(c) || saved.All(x => x.Key != c.Key)).ToList();
+            return moved.Count == 0 ? saved : moved.Concat(saved.Where(x => moved.All(m => m.Key != x.Key))).ToList();
+        }
+        var icons = Merge(old.Icons, before.Icons, now.Icons, resized);
+        var widgets = Merge(old.Widgets, before.Widgets, now.Widgets.Where(w => seenWidgets.Contains(w.Key)).ToList(), false);
+        if (icons == old.Icons && widgets == old.Widgets && !resized) return;
+        s.Desktop = old with { Icons = icons, Widgets = widgets, IconSize = resized ? now.IconSize : old.IconSize, ViewMode = resized ? now.ViewMode : old.ViewMode, Flags = resized ? now.Flags : old.Flags };
         store.Save(Settings);
     }
 
@@ -192,7 +253,7 @@ public sealed class Engine
         s ??= new Setup { Key = key!, Name = SetupKey.DefaultName(connected, LidClosed == true) };
         if (!Fill(s)) return false;
         if (isNew) Settings.Setups.Add(s);
-        steps.Clear(); problem = null; changed = false; trusted = true;
+        steps.Clear(); problem = null; changed = false; trusted = true; baseline = lastRead = null; disturbed = lateCheck = false; seenWidgets = desktop.Widgets().Select(w => w.Key).ToHashSet();
         if (phase != Phase.Paused) phase = Phase.Ready;
         store.Save(Settings); log("Saved " + s.Name); Publish();
         return true;
@@ -206,11 +267,10 @@ public sealed class Engine
 
     public void Change(Action<Settings> edit)
     {
-        bool was = Settings.GuardLid, wasSleep = Settings.HibernateAfterSleep;
+        bool was = Settings.GuardLid;
         edit(Settings);
         if (was && !Settings.GuardLid) { if (Settings.OriginalPower is { } o) power.Restore(o); Settings.OriginalPower = null; guard.Forget(); }
         if (!was && Settings.GuardLid) { Settings.OriginalPower = power.ReadOriginals(); guard.Forget(); }
-        if (Settings.GuardLid && wasSleep && !Settings.HibernateAfterSleep && Settings.OriginalPower is { } orig) { power.Restore(orig); guard.Forget(); }
         store.Save(Settings); Publish();
     }
 
@@ -224,7 +284,7 @@ public sealed class Engine
     }
 
     Status Build() => new(phase, key ?? "", Find(key)?.Name, connected, screens, LidClosed, External,
-        LidGuard.IfClosedNow(Settings, power, External), power.CanHibernate, guard?.LidWriteFailed ?? false, problem, changed);
+        LidGuard.IfClosedNow(Settings, power, External), power.CanHibernate, guard?.LidWriteFailed ?? false, problem, changed, options);
 
     public void Publish() { Status = Build(); StatusChanged?.Invoke(Status); }
 }

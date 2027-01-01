@@ -36,6 +36,18 @@ static class Words
         return "Sleep can wake up in a bag and get hot. Hibernate is safer.";
     }
 
+    public static (string label, string hint) Power(PowerOption o) => o switch
+    {
+        PowerOption.ScreenOff => ("Turn the screen off after", "Only the screen. Everything keeps running."),
+        PowerOption.SleepAfter => ("Sleep after", "When you leave it alone this long. Wakes quickly."),
+        PowerOption.HibernateAfter => ("Hibernate after", "Turns a sleeping laptop fully off. Keep this short on battery."),
+        _ => ("Power button", "What a short press does.")
+    };
+
+    public static string Value(PowerOption o, uint v) => o == PowerOption.PowerButton
+        ? v switch { 0 => "Nothing", 1 => "Sleep", 2 => "Hibernate", 3 => "Shut down", 4 => "Screen off", _ => "Other" }
+        : v == 0 ? "Never" : v < 60 ? $"{v} sec" : v % 3600 == 0 ? v == 3600 ? "1 hour" : $"{v / 3600} hours" : $"{Math.Round(v / 60.0)} min";
+
     public static string Short(ScreenMode m) => $"{m.Width} × {m.Height}, {Math.Round(m.Hz)} Hz";
 
     public static string Screen(ScreenMode m)

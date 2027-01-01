@@ -67,6 +67,8 @@ public sealed record IconSpot(string Key, int X, int Y);
 public sealed record DesktopState
 {
     public List<IconSpot> Icons { get; init; } = new();
+    /// <summary>Desktop widgets such as Rainmeter skins, by screen position.</summary>
+    public List<IconSpot> Widgets { get; init; } = new();
     public int ViewMode { get; init; }
     public int IconSize { get; init; }
     public uint Flags { get; init; }
@@ -104,6 +106,10 @@ public static class SetupKey
     }
 }
 
+/// <summary>Windows' own power options that Undock shows. Times are in seconds, 0 is never. The button uses LidAction, and 4 for screen off.</summary>
+public enum PowerOption { ScreenOff, SleepAfter, HibernateAfter, PowerButton }
+public sealed record PowerValue(PowerOption Option, uint PluggedIn, uint Battery);
+
 public enum LidAction { Nothing = 0, Sleep = 1, Hibernate = 2, ShutDown = 3 }
 
 public sealed class Settings
@@ -114,7 +120,8 @@ public sealed class Settings
     public LidAction AloneAction { get; set; } = LidAction.Hibernate;
     public bool StayOnOnBattery { get; set; } = true;
     public int GraceSeconds { get; set; } = 20;
-    public bool HibernateAfterSleep { get; set; } = true;
+    /// <summary>Undock sets "hibernate after 15 minutes on battery" once. After that the choice is the person's.</summary>
+    public bool SafetyTimerSet { get; set; }
     public bool TrackIcons { get; set; } = true;
     public bool RestoreWallpaper { get; set; } = true;
     public bool Notify { get; set; } = true;

@@ -13,6 +13,8 @@ public interface IDesktop
 {
     DesktopState? Capture();
     void Apply(DesktopState state, bool wallpaper);
+    List<IconSpot> Widgets();
+    void PlaceWidgets(IReadOnlyList<IconSpot> spots);
 }
 
 public interface IPower
@@ -21,7 +23,8 @@ public interface IPower
     bool OnBattery { get; }
     /// <summary>Sets what Windows itself does when the lid shuts, in every power plan. False if Windows refused.</summary>
     bool SetLid(LidAction pluggedIn, LidAction battery);
-    void SetHibernateAfterSleep(int minutes);
+    IReadOnlyList<PowerValue> ReadOptions();
+    bool SetOption(PowerOption option, bool battery, uint value);
     Dictionary<string, uint[]> ReadOriginals();
     void Restore(Dictionary<string, uint[]> originals);
     bool Suspend(LidAction how);
