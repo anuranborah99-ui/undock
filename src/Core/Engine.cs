@@ -13,7 +13,7 @@ public sealed class Engine
 
     readonly IDisplays displays; readonly IDesktop desktop; readonly IPower power; readonly IStore store; readonly Action<string> log;
     readonly LidGuard guard;
-    string? key; DateTime keySince, lastPoll, lastIcons, lastWidgets;
+    string? key; bool shut; DateTime keySince, lastPoll, lastIcons, lastWidgets;
     HashSet<string> seenWidgets = new();
     DesktopState? baseline, lastRead; bool disturbed, lateCheck;
     Phase phase = Phase.Starting;
@@ -35,10 +35,12 @@ public sealed class Engine
         Settings = store.Load();
         guard = new LidGuard(power, log);
         guard.SettingsChanged += () => store.Save(Settings);
+        if (LidView.MergeOld(Settings.Setups)) { store.Save(Settings); log("Merged the lid open and lid shut setups"); }
         if (Settings.GuardLid && Settings.OriginalPower is null) { Settings.OriginalPower = power.ReadOriginals(); store.Save(Settings); }
         Status = Build();
     }
 
+    LidView View(Setup s) => new(s, LidClosed == true, screens);
     bool External => connected.Any(m => !m.Internal);
     Setup? Find(string? k) => Settings.Setups.FirstOrDefault(s => s.Key == k);
 
@@ -73,7 +75,7 @@ public sealed class Engine
     void PlaceNewWidgets()
     {
         var now = desktop.Widgets().Select(w => w.Key).ToHashSet();
-        var saved = Find(key)?.Desktop?.Widgets.Where(w => now.Contains(w.Key) && !seenWidgets.Contains(w.Key)).ToList();
+        var saved = (Find(key) is { } s ? View(s).Desktop : null)?.Widgets.Where(w => now.Contains(w.Key) && !seenWidgets.Contains(w.Key)).ToList();
         if (trusted && saved is { Count: > 0 }) desktop.PlaceWidgets(saved);
         seenWidgets = now;
     }
@@ -105,17 +107,19 @@ public sealed class Engine
         if (seen.Count == 0 && LidClosed != true) return;
         connected = seen;
         var k = SetupKey.For(connected, LidClosed == true);
-        if (k != key)
+        bool isShut = LidClosed == true;
+        if (k != key || isShut != shut)
         {
             log($"Screens in use: {(k == "" ? "none" : k)}");
-            key = k; keySince = now; steps.Clear(); trusted = false; problem = null;
-            announce = phase != Phase.Starting; phase = Phase.Settling;
+            announce = phase != Phase.Starting && k != key;
+            key = k; shut = isShut; keySince = now; steps.Clear(); trusted = false; problem = null;
+            phase = Phase.Settling;
         }
         try { screens = displays.Capture(); } catch (Exception e) { log("Could not read the modes: " + e.Message); }
         var s = Find(key);
-        if (s is not null && s.Name == SetupKey.DefaultName(connected.Select(m => m.Model == "" ? m : m with { Name = m.Model }), LidClosed == true)
-            && SetupKey.DefaultName(connected, LidClosed == true) is var better && better != s.Name) { s.Name = better; store.Save(Settings); }
-        changed = phase == Phase.Ready && s is not null && !(Layouts.SameModes(s.Screens, screens) && Layouts.SameLook(s.Screens, screens));
+        if (s is not null && s.Name == SetupKey.DefaultName(connected.Select(m => m.Model == "" ? m : m with { Name = m.Model }))
+            && SetupKey.DefaultName(connected) is var better && better != s.Name) { s.Name = better; store.Save(Settings); }
+        changed = phase == Phase.Ready && s is not null && !(Layouts.SameModes(View(s).Screens, screens) && Layouts.SameLook(View(s).Screens, screens));
     }
 
     void Arrive(DateTime now)
@@ -125,11 +129,9 @@ public sealed class Engine
         if (s is null)
         {
             phase = Phase.Learning;
-            var sibling = Sibling();
-            if (sibling?.Desktop is { } d) After(now, 1, () => desktop.Apply(d, Settings.RestoreWallpaper));
             After(now, Learn.TotalSeconds, () =>
             {
-                var made = new Setup { Key = key!, Name = SetupKey.DefaultName(connected, LidClosed == true) };
+                var made = new Setup { Key = key!, Name = SetupKey.DefaultName(connected) };
                 if (!Fill(made)) { phase = Phase.Settling; keySince = now.AddSeconds(Learn.TotalSeconds); return; }
                 Settings.Setups.Add(made); store.Save(Settings); Done(now);
                 Say("New setup saved", $"{made.Name}. Arrange it the way you like, then press Save in Undock.");
@@ -138,35 +140,25 @@ public sealed class Engine
         else Restore(now, s);
     }
 
-    /// <summary>The same monitor with the lid in the other position, if its main screen and size match.</summary>
-    Setup? Sibling()
-    {
-        var main = screens.FirstOrDefault(x => x.Primary);
-        var ext = Externals(key);
-        return main is null || ext == "" ? null : Settings.Setups.FirstOrDefault(s => s.Key != key && Externals(s.Key) == ext
-            && s.Screens.FirstOrDefault(x => x.Primary) is { } p && p.MonitorId == main.MonitorId && p.Width == main.Width && p.Height == main.Height);
-    }
-    static string Externals(string? k) => string.Join("+", (k ?? "").Split('+').Where(x => x != SetupKey.Laptop));
-
     void Restore(DateTime now, Setup s)
     {
         phase = Phase.Restoring; problem = null; trusted = false; steps.Clear();
         bool moved = false;
         After(now, 0, () => moved |= Modes(s));
-        After(now, 2, () => { displays.ApplyLook(s.Screens); });
+        After(now, 2, () => { screens = displays.Capture(); displays.ApplyLook(View(s).Screens); });
         // Windows moves icons itself a moment after the screens change, so ours go back last, and once more.
-        After(now, 4, () => { if (s.Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper); });
+        After(now, 4, () => { if (View(s).Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper); });
         After(now, 7, () =>
         {
             screens = displays.Capture();
-            if (!Layouts.SameModes(s.Screens, screens)) moved |= Modes(s);
-            if (!Layouts.SameLook(s.Screens, screens)) displays.ApplyLook(s.Screens);
-            if (s.Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper);
+            if (!Layouts.SameModes(View(s).Screens, screens)) moved |= Modes(s);
+            if (!Layouts.SameLook(View(s).Screens, screens)) displays.ApplyLook(View(s).Screens);
+            if (View(s).Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper);
         });
         After(now, 9, () =>
         {
             screens = displays.Capture();
-            bool ok = Layouts.SameModes(s.Screens, screens);
+            bool ok = Layouts.SameModes(View(s).Screens, screens);
             if (ok) problem = null; else problem ??= "Windows did not accept every display setting for this setup.";
             Done(now.AddSeconds(9)); trusted = ok;
             log($"Restored {s.Name}, match={ok}");
@@ -177,9 +169,9 @@ public sealed class Engine
 
     bool Modes(Setup s)
     {
-        var current = displays.Capture();
-        if (Layouts.SameModes(s.Screens, current)) return false;
-        var err = displays.ApplyModes(s.Screens);
+        screens = displays.Capture(); var want = View(s).Screens;
+        if (Layouts.SameModes(want, screens)) return false;
+        var err = displays.ApplyModes(want);
         if (err is not null) { problem = err; log("Apply failed: " + err); }
         return true;
     }
@@ -192,7 +184,9 @@ public sealed class Engine
         var modes = displays.Capture(); var desk = desktop.Capture();
         var after = SetupKey.For(displays.Connected(), LidClosed == true);
         if (before != s.Key || after != s.Key || modes.Count == 0) { log("Screens changed while saving, not saved"); return false; }
-        s.Screens = modes; s.Desktop = desk ?? s.Desktop; s.SavedAt = DateTime.Now; screens = modes;
+        if (LidClosed == true) LidView.SaveShut(s, modes, desk);
+        else { s.Screens = modes; s.Desktop = desk ?? s.Desktop; s.LaptopScreenOff = !modes.Any(m => m.Internal) && connected.Any(m => m.Internal); }
+        s.SavedAt = DateTime.Now; screens = modes;
         return true;
     }
 
@@ -203,12 +197,15 @@ public sealed class Engine
     void TrackIcons()
     {
         if (!trusted || Find(key) is not { } s) return;
-        bool asSaved = Layouts.SameModes(s.Screens, displays.Capture());
+        screens = displays.Capture();
+        bool asSaved = Layouts.SameModes(View(s).Screens, screens);
+        // First time open for a setup that was saved shut: now the laptop's own screen is known too.
+        if (asSaved && LidClosed != true && !s.LaptopScreenOff && !s.Screens.Any(x => x.Internal) && screens.Any(x => x.Internal)) { LidView.SetScreens(s, View(s).Screens); store.Save(Settings); }
         var d = asSaved ? desktop.Capture() : null;
         // A game at another resolution, or Explorer restarting, shoves icons around. Put them back when it is over.
         if (d is null) { if (baseline is not null) disturbed = true; baseline = lastRead = null; return; }
         if (SetupKey.For(displays.Connected(), LidClosed == true) != s.Key) return;
-        if (s.Desktop is { } saved && (disturbed || lateCheck))
+        if (View(s).Desktop is { } saved && (disturbed || lateCheck))
         {
             bool off = Misplaced(saved.Icons, d.Icons) || Misplaced(saved.Widgets, d.Widgets);
             disturbed = lateCheck = false;
@@ -226,11 +223,13 @@ public sealed class Engine
     void Remember(Setup s, DesktopState before, DesktopState now)
     {
         if (s.Desktop is not { } old || !Settings.TrackIcons) return;
+        var view = View(s); var away = view.Away;
+        before = view.ToSaved(before); now = view.ToSaved(now);
         // Another icon size moves every icon, so then all of them count.
         bool resized = before.IconSize != now.IconSize || before.ViewMode != now.ViewMode || before.Flags != now.Flags;
         List<IconSpot> Merge(List<IconSpot> saved, List<IconSpot> was, List<IconSpot> cur, bool all)
         {
-            var moved = cur.Where(c => all || !was.Contains(c) || saved.All(x => x.Key != c.Key)).ToList();
+            var moved = cur.Where(c => all && !away.Contains(c.Key) || !was.Contains(c) || saved.All(x => x.Key != c.Key)).ToList();
             return moved.Count == 0 ? saved : moved.Concat(saved.Where(x => moved.All(m => m.Key != x.Key))).ToList();
         }
         var icons = Merge(old.Icons, before.Icons, now.Icons, resized);
@@ -250,7 +249,7 @@ public sealed class Engine
     {
         if (string.IsNullOrEmpty(key) || phase is Phase.Settling or Phase.Restoring or Phase.Starting) return false;
         var s = Find(key); bool isNew = s is null;
-        s ??= new Setup { Key = key!, Name = SetupKey.DefaultName(connected, LidClosed == true) };
+        s ??= new Setup { Key = key!, Name = SetupKey.DefaultName(connected) };
         if (!Fill(s)) return false;
         if (isNew) Settings.Setups.Add(s);
         steps.Clear(); problem = null; changed = false; trusted = true; baseline = lastRead = null; disturbed = lateCheck = false; seenWidgets = desktop.Widgets().Select(w => w.Key).ToHashSet();

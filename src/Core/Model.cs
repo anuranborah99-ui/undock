@@ -87,22 +87,25 @@ public sealed class Setup
     public DateTime SavedAt { get; set; }
 
     public bool LaptopOnly => Key == SetupKey.Laptop;
-    public bool LidClosed => !Key.Split('+').Contains(SetupKey.Laptop);
+    /// <summary>Saved with the lid open and the laptop's own screen switched off on purpose.</summary>
+    public bool LaptopScreenOff { get; set; }
 }
 
 public static class SetupKey
 {
     public const string Laptop = "laptop";
 
-    /// <summary>Names the combination of screens in use. With the lid shut the laptop's own screen does not count.</summary>
-    public static string For(IEnumerable<Monitor> connected, bool lidClosed) =>
-        string.Join("+", connected.Where(m => !(m.Internal && lidClosed)).Select(m => m.Id).OrderBy(s => s, StringComparer.Ordinal));
+    /// <summary>Names the monitors in use. The lid makes no difference, except that shut with no monitor there is nothing to set up.</summary>
+    public static string For(IEnumerable<Monitor> connected, bool lidClosed)
+    {
+        var outside = connected.Where(m => !m.Internal).Select(m => m.Id).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        return outside.Count > 0 ? string.Join("+", outside) : connected.Any() && !lidClosed ? Laptop : "";
+    }
 
-    public static string DefaultName(IEnumerable<Monitor> connected, bool lidClosed)
+    public static string DefaultName(IEnumerable<Monitor> connected)
     {
         var ext = connected.Where(m => !m.Internal).Select(m => m.Name).ToList();
-        if (ext.Count == 0) return "Laptop on its own";
-        return string.Join(" + ", ext) + (lidClosed ? ", lid closed" : " + laptop");
+        return ext.Count == 0 ? "Laptop on its own" : string.Join(" + ", ext);
     }
 }
 

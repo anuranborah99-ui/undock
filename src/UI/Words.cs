@@ -4,7 +4,7 @@ namespace Undock.UI;
 
 static class Words
 {
-    public static string Title(ViewState v) => v.Status.Key == "" ? "Looking for screens" : v.Status.SetupName ?? SetupKey.DefaultName(v.Status.Connected, v.Status.LidClosed == true);
+    public static string Title(ViewState v) => v.Status.Key == "" ? "Looking for screens" : v.Status.SetupName ?? SetupKey.DefaultName(v.Status.Connected);
 
     public static string Phase(ViewState v) => v.Status switch
     {

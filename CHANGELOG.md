@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+- One setup per monitor. Opening or closing the lid no longer makes a second one.
+- Two setups saved by an older version for the same monitor are merged, and the one you saved last wins.
+- Icons and widgets on the laptop's own screen keep their place there while the lid is shut.
+
 ## 1.2.0
 - Rainmeter widgets go back to their place in each setup. So does Sill.
 - Widgets that open after Undock, such as when Windows starts, are put in the right place too.

@@ -10,7 +10,7 @@ Keeps a separate, fixed setup for your laptop on its own and for each monitor yo
 1. Download the zip from [Releases](../../releases/latest), unzip it and run `Undock.exe`. It copies itself to your programs folder, adds a Start menu entry and starts with Windows.
 2. Windows may say "Windows protected your PC" because the app is not signed. Choose More info, then Run anyway.
 3. Arrange the laptop the way you like with no monitor connected and press **Save this setup**.
-4. Connect the monitor, arrange that, and press **Save this setup** again. Do it once more with the lid closed if you use it that way.
+4. Connect the monitor, arrange that, and press **Save this setup** again. The same setup is used with the lid open or closed.
 
 ## What a setup holds
 Which screens are on, position, resolution, aspect ratio handling, refresh rate, rotation, scaling, HDR, desktop icon positions and size, Rainmeter widget positions, wallpaper, and taskbar hiding.

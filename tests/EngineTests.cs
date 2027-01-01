@@ -15,7 +15,7 @@ public class EngineTests
     [Fact] public void Each_setup_comes_back_exactly()
     {
         var r = TwoSetups();
-        Assert.Equal(new[] { "laptop", "GSM7714+laptop" }, r.Saved.Setups.Select(s => s.Key));
+        Assert.Equal(new[] { "laptop", "GSM7714" }, r.Saved.Setups.Select(s => s.Key));
         for (int i = 0; i < 3; i++)
         {
             r.Unplug(); r.Wait(25);
@@ -155,10 +155,65 @@ public class EngineTests
 
     [Fact] public void No_hibernate_falls_back_to_sleep() { var r = new Rig { Hib = false }.Wait(20); Assert.Equal(LidAction.Sleep, r.Lid.dc); }
 
-    [Fact] public void Lid_closed_gets_its_own_setup_with_matching_icons()
+    static DesktopState Spots(params (string k, int x, int y)[] i) => new() { Icons = i.Select(v => new IconSpot(v.k, v.x, v.y)).ToList(), IconSize = 48 };
+    static IconSpot At(Rig r, string k) => r.Desk.Icons.Single(i => i.Key == k);
+
+    [Fact] public void Lid_open_and_shut_share_one_setup()
     {
-        var r = TwoSetups(); r.Shut(true); r.Modes = new() { Rig.UwMode }; r.Desk = Rig.Icons(999, 1); r.Wait(20);
-        var s = r.Saved.Setups.Single(x => x.Key == "GSM7714"); Assert.Equal(Rig.Icons(700, 50).Icons, s.Desktop!.Icons); Assert.EndsWith("lid closed", s.Name);
+        var r = TwoSetups(); r.Notes.Clear();
+        for (int i = 0; i < 2; i++)
+        {
+            r.Shut(true); r.Scramble(); r.Wait(30);
+            Assert.Equal(Rig.UwMode, Assert.Single(r.Modes)); Assert.Equal(Rig.Icons(700, 50).Icons, r.Desk.Icons); Assert.Equal(2, r.Saved.Setups.Count); Assert.False(r.E.Status.Changed);
+            r.Shut(false); r.Scramble(); r.Wait(30);
+            Assert.Equal(new[] { Rig.UwMode, Rig.LapMode with { X = 3440 } }, r.Modes); Assert.Equal(Rig.Icons(700, 50).Icons, r.Desk.Icons);
+        }
+        Assert.Equal(2, r.Saved.Setups.Count);
+    }
+
+    [Fact] public void Moves_made_with_the_lid_shut_show_when_it_opens()
+    {
+        var r = TwoSetups(); r.Shut(true); r.Modes = new() { Rig.UwMode }; r.Wait(40);
+        r.Desk = r.Desk with { Icons = new() { new("bin", 1000, 300), new("game", 700, 140) } }; r.Wait(20);
+        r.Shut(false); r.Scramble(); r.Wait(30); Assert.Equal(new IconSpot("bin", 1000, 300), At(r, "bin"));
+    }
+
+    /// <summary>Laptop on the left and main: shutting it moves the corner that Windows counts from.</summary>
+    [Fact] public void Laptop_on_the_left_shifts_icons_and_keeps_its_own()
+    {
+        var r = new Rig().Wait(20); r.Plug(); r.Wait(20);
+        r.Modes = new() { Rig.LapMode, Rig.UwMode with { X = 2560, Y = 100 } }; r.Desk = Spots(("onlap", 15, 2), ("onuw", 2660, 102)); r.Open = new() { new("clock", 5000, 140) };
+        r.Wait(1); Assert.True(r.E.SaveCurrent()); r.Wait(20);
+        r.Shut(true); r.Scramble(); r.Desk = Spots(("onlap", 300, 300), ("onuw", 500, 500)); r.Open = new() { new("clock", 1, 1) }; r.Wait(40);
+        Assert.Equal(Rig.UwMode, Assert.Single(r.Modes)); Assert.Equal(new IconSpot("onuw", 100, 2), At(r, "onuw")); Assert.Equal(new IconSpot("clock", 2440, 40), r.Open[0]);
+        Assert.True(r.E.SaveCurrent()); r.Wait(10);
+        r.Shut(false); r.Scramble(); r.Desk = Spots(("onlap", 9, 9), ("onuw", 9, 9)); r.Wait(40);
+        Assert.Equal(new IconSpot("onlap", 15, 2), At(r, "onlap")); Assert.Equal(new IconSpot("onuw", 2660, 102), At(r, "onuw")); Assert.Equal(new IconSpot("clock", 5000, 140), r.Open[0]);
+    }
+
+    [Fact] public void Saved_shut_first_then_opened_learns_the_laptop_screen()
+    {
+        var r = new Rig(); r.Shut(true); r.Plugged = new() { Rig.Lap, Rig.Uw }; r.Modes = new() { Rig.UwMode }; r.Wait(40);
+        r.Shut(false); r.Modes = new() { Rig.UwMode, Rig.LapMode with { X = -2560 } }; r.Desk = r.Desk with { Icons = Rig.Icons(2570, 20).Icons }; r.Wait(40);
+        var s = Assert.Single(r.Saved.Setups); Assert.Equal(-2560, s.Screens.Single(x => x.Internal).X); Assert.Equal(Rig.Icons(2570, 20).Icons, r.Desk.Icons); Assert.Equal(Phase.Ready, r.E.Status.Phase); Assert.False(r.E.Status.Changed);
+        r.Shut(true); r.Scramble(); r.Wait(40); Assert.Equal(Rig.Icons(10, 20).Icons, r.Desk.Icons);
+    }
+
+    [Fact] public void Laptop_screen_switched_off_on_purpose_stays_off()
+    {
+        var r = TwoSetups(); r.Modes = new() { Rig.UwMode }; r.Wait(5); Assert.True(r.E.SaveCurrent());
+        r.Unplug(); r.Wait(25); r.Plug(); r.Wait(25); Assert.Equal(Rig.UwMode, Assert.Single(r.Modes));
+    }
+
+    [Theory, InlineData(true), InlineData(false)] public void Two_old_setups_become_one(bool shutIsNewer)
+    {
+        var day = new DateTime(2027, 1, 1);
+        var open = new Setup { Key = "GSM7714+laptop", Name = "34\" ultrawide + laptop", Screens = new() { Rig.UwMode, Rig.LapMode with { X = 3440, Group = 1 } }, Desktop = Rig.Icons(700, 50), SavedAt = day };
+        var shut = new Setup { Key = "GSM7714", Name = "34\" ultrawide, lid closed", Screens = new() { Rig.UwMode }, Desktop = Rig.Icons(200, 10), SavedAt = day.AddHours(shutIsNewer ? 1 : -1) };
+        var list = new List<Setup> { new() { Key = "laptop", Name = "Laptop on its own" }, open, shut };
+        Assert.True(LidView.MergeOld(list)); Assert.False(LidView.MergeOld(list));
+        Assert.Equal(new[] { "laptop", "GSM7714" }, list.Select(s => s.Key)); Assert.Equal("34\" ultrawide", list[1].Name); Assert.Equal(2, list[1].Screens.Count);
+        Assert.Equal(shutIsNewer ? Rig.Icons(200, 10).Icons : Rig.Icons(700, 50).Icons, list[1].Desktop!.Icons);
     }
 
     [Fact] public void Settings_survive_a_damaged_file()
@@ -185,8 +240,8 @@ public class EngineTests
 
     [Fact] public void Names_saved_by_1_0_are_updated_but_my_own_are_kept()
     {
-        var r = TwoSetups(); r.Saved.Setups[1].Name = "LG ULTRAWIDE + laptop"; r.Wait(6); Assert.Equal("34\" ultrawide + laptop", r.Saved.Setups[1].Name);
-        r.E.Rename("GSM7714+laptop", "Desk"); r.Wait(6); Assert.Equal("Desk", r.Saved.Setups[1].Name);
+        var r = TwoSetups(); r.Saved.Setups[1].Name = "LG ULTRAWIDE"; r.Wait(6); Assert.Equal("34\" ultrawide", r.Saved.Setups[1].Name);
+        r.E.Rename("GSM7714", "Desk"); r.Wait(6); Assert.Equal("Desk", r.Saved.Setups[1].Name);
     }
 
     [Theory, InlineData(2560, 1600, "16:10"), InlineData(3440, 1440, "21:9"), InlineData(2560, 1080, "21:9"), InlineData(1920, 1080, "16:9"), InlineData(5120, 1440, "32:9"), InlineData(1440, 2560, "9:16")]
