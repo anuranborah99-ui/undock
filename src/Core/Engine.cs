@@ -1,0 +1,230 @@
+namespace Undock.Core;
+
+public enum Phase { Starting, Settling, Learning, Restoring, Ready, Paused }
+
+public sealed record Status(Phase Phase, string Key, string? SetupName, IReadOnlyList<Monitor> Connected,
+    IReadOnlyList<ScreenMode> Screens, bool? LidClosed, bool External, LidAction IfClosed, bool CanHibernate,
+    bool LidWriteFailed, string? Problem, bool Changed);
+
+/// <summary>Decides what to restore and when. Everything runs on one thread and time is passed in.</summary>
+public sealed class Engine
+{
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(3), Learn = TimeSpan.FromSeconds(8), IconEvery = TimeSpan.FromSeconds(60);
+
+    readonly IDisplays displays; readonly IDesktop desktop; readonly IPower power; readonly IStore store; readonly Action<string> log;
+    readonly LidGuard guard;
+    string? key; DateTime keySince, lastPoll, lastIcons;
+    Phase phase = Phase.Starting;
+    List<Monitor> connected = new();
+    List<ScreenMode> screens = new();
+    readonly Queue<(DateTime at, Action run)> steps = new();
+    string? problem; bool changed; bool trusted; bool announce;
+    DateTime lastTick; DateTime? blindSince;
+
+    public Settings Settings { get; }
+    public bool? LidClosed { get; private set; }
+    public Status Status { get; private set; }
+    public event Action<Status>? StatusChanged;
+    public event Action<string, string>? Notify;
+
+    public Engine(IDisplays displays, IDesktop desktop, IPower power, IStore store, Action<string> log)
+    {
+        this.displays = displays; this.desktop = desktop; this.power = power; this.store = store; this.log = log;
+        Settings = store.Load();
+        guard = new LidGuard(power, log);
+        if (Settings.GuardLid && Settings.OriginalPower is null) { Settings.OriginalPower = power.ReadOriginals(); store.Save(Settings); }
+        Status = Build();
+    }
+
+    bool External => connected.Any(m => !m.Internal);
+    Setup? Find(string? k) => Settings.Setups.FirstOrDefault(s => s.Key == k);
+
+    public void SetLid(bool closed) { if (LidClosed != closed) { log(closed ? "Lid shut" : "Lid opened"); LidClosed = closed; lastPoll = default; } }
+
+    /// <summary>Windows says something about the screens changed, so look again on the next tick.</summary>
+    public void Poke() => lastPoll = default;
+
+    public void Tick(DateTime now)
+    {
+        // After sleep, check the setup again in case Windows woke up with something else.
+        if (lastTick != default && now - lastTick > TimeSpan.FromSeconds(30)) { lastPoll = default; steps.Clear(); if (phase is not (Phase.Paused or Phase.Starting)) { phase = Phase.Settling; keySince = now; } }
+        lastTick = now;
+        if (now - lastPoll >= TimeSpan.FromSeconds(phase == Phase.Ready && LidClosed != true ? 4 : 1)) Poll(now);
+        // The guard always runs, even while profiles are paused or a restore is under way.
+        guard.Tick(now, Settings, LidClosed, External);
+
+        if (Settings.Paused) { steps.Clear(); phase = Phase.Paused; }
+        else if (phase == Phase.Paused) { phase = Phase.Settling; keySince = now; }
+        else if (phase == Phase.Settling && now - keySince >= Settle) Arrive(now);
+        else if (steps.Count > 0 && now >= steps.Peek().at) Run(steps.Dequeue().run);
+        else if (phase == Phase.Ready && steps.Count == 0 && now - lastIcons >= IconEvery) { lastIcons = now; try { TrackIcons(); } catch (Exception e) { log("Icons not read: " + e.Message); } }
+        Publish();
+    }
+
+    void Poll(DateTime now)
+    {
+        lastPoll = now;
+        List<Monitor> seen;
+        try { seen = displays.Connected(); blindSince = null; }
+        catch (Exception e)
+        {
+            if (blindSince is null) { blindSince = now; log("Could not read the screens: " + e.Message); }
+            // Shut and unable to see a monitor: assume there is none, so the laptop does not stay on.
+            if (LidClosed == true && now - blindSince.Value > TimeSpan.FromSeconds(15)) connected = new();
+            return;
+        }
+        // Windows reports no screens for a moment while it switches. With the lid open that is never real.
+        if (seen.Count == 0 && LidClosed != true) return;
+        connected = seen;
+        var k = SetupKey.For(connected, LidClosed == true);
+        if (k != key)
+        {
+            log($"Screens in use: {(k == "" ? "none" : k)}");
+            key = k; keySince = now; steps.Clear(); trusted = false; problem = null;
+            announce = phase != Phase.Starting; phase = Phase.Settling;
+        }
+        try { screens = displays.Capture(); } catch (Exception e) { log("Could not read the modes: " + e.Message); }
+        var s = Find(key);
+        if (s is not null && s.Name == SetupKey.DefaultName(connected.Select(m => m.Model == "" ? m : m with { Name = m.Model }), LidClosed == true)
+            && SetupKey.DefaultName(connected, LidClosed == true) is var better && better != s.Name) { s.Name = better; store.Save(Settings); }
+        changed = phase == Phase.Ready && s is not null && !(Layouts.SameModes(s.Screens, screens) && Layouts.SameLook(s.Screens, screens));
+    }
+
+    void Arrive(DateTime now)
+    {
+        if (string.IsNullOrEmpty(key)) { phase = Phase.Ready; lastIcons = now; return; }
+        var s = Find(key);
+        if (s is null)
+        {
+            phase = Phase.Learning;
+            var sibling = Sibling();
+            if (sibling?.Desktop is { } d) After(now, 1, () => desktop.Apply(d, Settings.RestoreWallpaper));
+            After(now, Learn.TotalSeconds, () =>
+            {
+                var made = new Setup { Key = key!, Name = SetupKey.DefaultName(connected, LidClosed == true) };
+                if (!Fill(made)) { phase = Phase.Settling; keySince = now.AddSeconds(Learn.TotalSeconds); return; }
+                Settings.Setups.Add(made); store.Save(Settings); Done(now);
+                Say("New setup saved", $"{made.Name}. Arrange it the way you like, then press Save in Undock.");
+            });
+        }
+        else Restore(now, s);
+    }
+
+    /// <summary>The same monitor with the lid in the other position, if its main screen and size match.</summary>
+    Setup? Sibling()
+    {
+        var main = screens.FirstOrDefault(x => x.Primary);
+        var ext = Externals(key);
+        return main is null || ext == "" ? null : Settings.Setups.FirstOrDefault(s => s.Key != key && Externals(s.Key) == ext
+            && s.Screens.FirstOrDefault(x => x.Primary) is { } p && p.MonitorId == main.MonitorId && p.Width == main.Width && p.Height == main.Height);
+    }
+    static string Externals(string? k) => string.Join("+", (k ?? "").Split('+').Where(x => x != SetupKey.Laptop));
+
+    void Restore(DateTime now, Setup s)
+    {
+        phase = Phase.Restoring; problem = null; trusted = false; steps.Clear();
+        bool moved = false;
+        After(now, 0, () => moved |= Modes(s));
+        After(now, 2, () => { displays.ApplyLook(s.Screens); });
+        // Windows moves icons itself a moment after the screens change, so ours go back last, and once more.
+        After(now, 4, () => { if (s.Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper); });
+        After(now, 7, () =>
+        {
+            screens = displays.Capture();
+            if (!Layouts.SameModes(s.Screens, screens)) moved |= Modes(s);
+            if (!Layouts.SameLook(s.Screens, screens)) displays.ApplyLook(s.Screens);
+            if (s.Desktop is { } d) desktop.Apply(d, Settings.RestoreWallpaper);
+        });
+        After(now, 9, () =>
+        {
+            screens = displays.Capture();
+            bool ok = Layouts.SameModes(s.Screens, screens);
+            if (ok) problem = null; else problem ??= "Windows did not accept every display setting for this setup.";
+            Done(now.AddSeconds(9)); trusted = ok;
+            log($"Restored {s.Name}, match={ok}");
+            if (moved || announce || !ok) Say(ok ? s.Name : "Check your display", ok ? "Your setup is back." : problem!);
+            announce = false;
+        });
+    }
+
+    bool Modes(Setup s)
+    {
+        var current = displays.Capture();
+        if (Layouts.SameModes(s.Screens, current)) return false;
+        var err = displays.ApplyModes(s.Screens);
+        if (err is not null) { problem = err; log("Apply failed: " + err); }
+        return true;
+    }
+
+    void Done(DateTime now) { phase = Phase.Ready; lastIcons = now; changed = false; if (problem is null) trusted = true; }
+
+    bool Fill(Setup s)
+    {
+        var before = SetupKey.For(displays.Connected(), LidClosed == true);
+        var modes = displays.Capture(); var desk = desktop.Capture();
+        var after = SetupKey.For(displays.Connected(), LidClosed == true);
+        if (before != s.Key || after != s.Key || modes.Count == 0) { log("Screens changed while saving, not saved"); return false; }
+        s.Screens = modes; s.Desktop = desk ?? s.Desktop; s.SavedAt = DateTime.Now; screens = modes;
+        return true;
+    }
+
+    void TrackIcons()
+    {
+        if (!Settings.TrackIcons || !trusted || Find(key) is not { } s) return;
+        // Only while the screens are as saved: a game at another resolution shoves icons around.
+        if (!Layouts.SameModes(s.Screens, displays.Capture()) || desktop.Capture() is not { } d) return;
+        if (SetupKey.For(displays.Connected(), LidClosed == true) != s.Key) return;
+        if (s.Desktop is { } old && old.Icons.ToHashSet().SetEquals(d.Icons)) return;
+        s.Desktop = (s.Desktop ?? d) with { Icons = d.Icons, IconSize = d.IconSize, ViewMode = d.ViewMode, Flags = d.Flags };
+        store.Save(Settings);
+    }
+
+    void After(DateTime now, double seconds, Action a) => steps.Enqueue((now.AddSeconds(seconds), a));
+    void Run(Action a) { try { a(); } catch (Exception e) { log("Step failed: " + e); problem = "Something went wrong while restoring. The log has details."; if (steps.Count == 0) phase = Phase.Ready; } }
+    void Say(string t, string m) { if (Settings.Notify) Notify?.Invoke(t, m); }
+
+    // Commands from the window and the tray.
+
+    public bool SaveCurrent()
+    {
+        if (string.IsNullOrEmpty(key) || phase is Phase.Settling or Phase.Restoring or Phase.Starting) return false;
+        var s = Find(key); bool isNew = s is null;
+        s ??= new Setup { Key = key!, Name = SetupKey.DefaultName(connected, LidClosed == true) };
+        if (!Fill(s)) return false;
+        if (isNew) Settings.Setups.Add(s);
+        steps.Clear(); problem = null; changed = false; trusted = true;
+        if (phase != Phase.Paused) phase = Phase.Ready;
+        store.Save(Settings); log("Saved " + s.Name); Publish();
+        return true;
+    }
+
+    public void RestoreCurrent(DateTime now) { if (!Settings.Paused && Find(key) is { } s) { announce = true; Restore(now, s); Publish(); } }
+
+    public void Rename(string k, string name) { if (Find(k) is { } s && name.Trim() != "") { s.Name = name.Trim(); store.Save(Settings); Publish(); } }
+
+    public void Delete(string k) { if (k != key && Settings.Setups.RemoveAll(s => s.Key == k) > 0) { store.Save(Settings); Publish(); } }
+
+    public void Change(Action<Settings> edit)
+    {
+        bool was = Settings.GuardLid, wasSleep = Settings.HibernateAfterSleep;
+        edit(Settings);
+        if (was && !Settings.GuardLid) { if (Settings.OriginalPower is { } o) power.Restore(o); Settings.OriginalPower = null; guard.Forget(); }
+        if (!was && Settings.GuardLid) { Settings.OriginalPower = power.ReadOriginals(); guard.Forget(); }
+        if (Settings.GuardLid && wasSleep && !Settings.HibernateAfterSleep && Settings.OriginalPower is { } orig) { power.Restore(orig); guard.Forget(); }
+        store.Save(Settings); Publish();
+    }
+
+    /// <summary>Before quitting or shutting down: leave Windows so a shut lid is never ignored.</summary>
+    public void LeaveSafe()
+    {
+        if (!Settings.GuardLid) return;
+        var a = LidGuard.Alone(Settings, power);
+        power.SetLid(a, a); guard.Forget();
+        log("Left Windows set to " + a + " when the lid shuts");
+    }
+
+    Status Build() => new(phase, key ?? "", Find(key)?.Name, connected, screens, LidClosed, External,
+        LidGuard.IfClosedNow(Settings, power, External), power.CanHibernate, guard?.LidWriteFailed ?? false, problem, changed);
+
+    public void Publish() { Status = Build(); StatusChanged?.Invoke(Status); }
+}

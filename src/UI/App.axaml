@@ -1,0 +1,21 @@
+<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="Undock.UI.App" RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <SolidColorBrush x:Key="Bg" Color="#151719"/><SolidColorBrush x:Key="Panel" Color="#1D2023"/><SolidColorBrush x:Key="Raise" Color="#2A2E32"/>
+    <SolidColorBrush x:Key="Line" Color="#2C3034"/><SolidColorBrush x:Key="Ink" Color="#EEF0F2"/><SolidColorBrush x:Key="Dim" Color="#A3AAB1"/>
+    <SolidColorBrush x:Key="Go" Color="#5ED6A0"/><SolidColorBrush x:Key="Warn" Color="#F2B45C"/>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme><FluentTheme.Palettes><ColorPaletteResources x:Key="Dark" Accent="#5ED6A0" RegionColor="#151719"/></FluentTheme.Palettes></FluentTheme>
+    <Style Selector="Window"><Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, Inter, $Default"/><Setter Property="FontSize" Value="14"/><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter Property="Background" Value="{StaticResource Bg}"/></Style>
+    <Style Selector="TextBlock.dim"><Setter Property="Foreground" Value="{StaticResource Dim}"/></Style>
+    <Style Selector="TextBlock.head"><Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="Border.panel"><Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="CornerRadius" Value="14"/><Setter Property="Padding" Value="20"/></Style>
+    <Style Selector="Button"><Setter Property="Background" Value="{StaticResource Raise}"/><Setter Property="CornerRadius" Value="9"/><Setter Property="Padding" Value="16,9"/><Setter Property="Cursor" Value="Hand"/></Style>
+    <Style Selector="Button.main"><Setter Property="Background" Value="{StaticResource Go}"/><Setter Property="Foreground" Value="#0C1D15"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style Selector="Button.main:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#7BE3B5"/><Setter Property="Foreground" Value="#0C1D15"/></Style>
+    <Style Selector="Button.main:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#4BBF8C"/><Setter Property="Foreground" Value="#0C1D15"/></Style>
+    <Style Selector="Button.quiet"><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{StaticResource Dim}"/><Setter Property="Padding" Value="10,6"/></Style>
+    <Style Selector="RadioButton"><Setter Property="MinHeight" Value="28"/></Style>
+    <Style Selector="ToggleSwitch"><Setter Property="OnContent" Value=""/><Setter Property="OffContent" Value=""/><Setter Property="MinWidth" Value="0"/></Style>
+  </Application.Styles>
+</Application>
