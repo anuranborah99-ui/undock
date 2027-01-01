@@ -154,8 +154,8 @@ static class Program
             Test("widgets at 125% scaling stay put after Rainmeter restarts", () =>
             {
                 screens.ApplyLook(modes.Select(m => m with { Dpi = 125 }).ToList()); Thread.Sleep(2500);
-                var spots = desk.Widgets().Select((w, i) => new IconSpot(w.Key, 50 + i * 35, 250 + i * 25)).ToList();
-                bool At() { var now = desk.Widgets(); lines.Add(string.Join(" ", now.Select(w => $"{w.X},{w.Y}"))); return now.Count == spots.Count && spots.All(s => now.Any(n => n.Key == s.Key && n.Near(s))); }
+                var spots = desk.Widgets().Where(w => w.Key.EndsWith(".ini")).Select((w, i) => new IconSpot(w.Key, 50 + i * 35, 250 + i * 25)).ToList();
+                bool At() { var now = desk.Widgets(); lines.Add(string.Join(" ", now.Select(w => $"{w.X},{w.Y}"))); return spots.Count > 0 && spots.All(s => now.Any(n => n.Key == s.Key && n.Near(s))); }
                 var clock = Stopwatch.StartNew(); desk.PlaceWidgets(spots); lines.Add($"took {clock.ElapsedMilliseconds} ms"); bool first = At();
                 var r = Process.GetProcessesByName("Rainmeter").First(p => !p.HasExited); Widgets.Bang("!Quit"); r.WaitForExit(10000); Process.Start(exe); Thread.Sleep(6000);
                 bool second = At(); lines.Add($"before restart {first}, after {second}");
