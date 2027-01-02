@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+- Security: a file named like a Windows library and placed next to Undock.exe, for example on the desktop, is no longer loaded into it.
+- A published version is never replaced with different files, and GitHub signs a record of each build, so a download can be checked. See `SECURITY.md`.
+
 ## 1.4.0
 - Opening an old Undock.exe no longer replaces a newer one. An old copy on the desktop is brought up to date.
 - Switching takes about 2 seconds instead of 13.
