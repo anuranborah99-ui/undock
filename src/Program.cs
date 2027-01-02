@@ -18,6 +18,7 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        SafeLoad.Start();
         if (args is ["--guard", var id]) return Guard(int.Parse(id));
         if (args is ["--check", ..]) return Check(args.Length > 1 ? args[1] : null);
         if (args is ["--selftest", var report]) return SelfTest(report);

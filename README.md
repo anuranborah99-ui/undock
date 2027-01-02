@@ -74,4 +74,4 @@ The release build adds a few more options, listed in [build.yml](.github/workflo
 
 ## Licence
 
-[MIT](LICENSE). The pictures are of the real app with example screens.
+[MIT](LICENSE). Undock is built with .NET, Avalonia, Skia and others: see [their licences](THIRD-PARTY-NOTICES.txt). The pictures are of the real app with example screens.
